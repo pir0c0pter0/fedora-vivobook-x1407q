@@ -5,7 +5,7 @@ Atualizado em **29/12/2026**. Comece pelo [R5 instalado no SSD](docs/R5.md), pel
 ## Próxima verificação
 
 1. A instalação normal usa `7.4.0-yoga-omarchy-r5` na entrada `current`. O R5 passou pelo `try` antes da promoção. A entrada `good`, o conjunto `pre-r5` e o snapshot anterior ficaram preservados. A ISO [live de 18/11](iso/LIVE.md) permanece no RC1.
-2. Verificar o LED fraco após desligar e repetir o ciclo com intervalo maior na bateria. O teste curto de 97 s inclui a partida. Confirmar a posição da tampa e do indicador. O desligamento com tampa já fechada ainda não foi observado nos dois registros do R5.
+2. Comparar a luz do botão com a tampa aberta e fechada após o desligamento. Nos [três registros do R5](docs/R5.md#desligamento-tampa-e-bateria), a última leitura ainda indicava tampa aberta. Para refinar a estimativa de consumo, rearmar a coleta temporária e repetir o teste por 8 a 12 horas só na bateria.
 3. Revisar a escala da GPU em `/run/yoga-gpu-scale.json` antes de reiniciar. O governador automático foi validado de 310 a 915 MHz. Ainda faltam Vulkan e ensaio prolongado.
 4. Repetir áudio audível, captura, reabertura RGB/IR e transferências USB nas duas orientações. Investigar a retomada em ensaio separado. As sugestões da [issue 14](https://github.com/pir0c0pter0/fedora-vivobook-x1407q/issues/14) vieram de outra instalação.
 5. Preservar os dados de firmware, logs, perfis de cor e capturas em `local/` fora do Git. Os testes desta revisão usaram CPUs 0–2 com até três tarefas, sem atualização de BIOS ou firmware.

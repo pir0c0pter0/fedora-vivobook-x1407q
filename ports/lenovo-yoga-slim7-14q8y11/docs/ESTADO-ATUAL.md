@@ -6,7 +6,7 @@ Atualizado em **29/12/2026**. Consulte o [relatório do R5](R5.md) e a [receita 
 
 - **Instalação no SSD.** Fedora 45 com Linux 7.4 final, `7.4.0-yoga-omarchy-r5`, no `current` da raiz principal. Imagem e 1.879 módulos conferidos após recompilação limpa. Niri em uso, `nf_tables` carregado e firewalld ativo. A ISO de 18/11 continua no RC1.
 - **GPU.** O mapeamento do identificador 193 e o DTB de seis níveis permitem 310 a 915 MHz sob demanda. O serviço `yoga-gpu-scale` verifica pixel, frequência e temperatura a cada boot. O primeiro boot normal chegou a 911,66 MHz medidos e voltou a 310 MHz em repouso.
-- **Desligamento.** Dois ciclos chegaram ao marco final com a tampa ainda aberta, sem entrada em suspensão. Uma luz permaneceu fraca sem cabo. O ciclo de 97 s gastou 0,06 Wh incluindo o boot seguinte. Falta medir um intervalo maior. A suspensão continua mascarada.
+- **Desligamento.** Os três ciclos monitorados chegaram ao último marco com a tampa aberta e sem suspensão registrada. No [ciclo longo](R5.md#desligamento-tampa-e-bateria), a bateria perdeu 0,15 Wh em 4.746 s, incluindo a partida. O Yoga ligou ao abrir a tampa, comportamento compatível com Flip to Start. A origem do brilho fraco no botão permanece em aberto. A suspensão continua mascarada.
 - **Limites.** As 48 verificações do último boot passaram. Persistem avisos iniciais de drivers e seis dispositivos com `state_synced=0`. As medições completas de USB, captura de câmera e áudio são de novembro. NPU desativada no boot padrão.
 
 ## Validações de 18/11/2026

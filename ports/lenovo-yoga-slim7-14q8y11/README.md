@@ -105,7 +105,7 @@ como OpenGL via sessão do usuário. O reboot de 18/11 validou o teto de 310 MHz
 - **Câmeras:** perfil Windows completo, validação colorimétrica e iluminador contínuo nos aplicativos ainda pendentes. RGB/IR usam a mesma rota na libcamera atual, sem captura simultânea ou sincronização de exposição demonstradas. A chave física gera eventos; bloqueio nos aplicativos não foi validado.
 - **Suspensão:** mascarada; não testada.
 - **Gen2 na direita:** ainda apresenta resets/erros; mantida em Gen1 estável. USB4, saída de vídeo USB-C e fone externo seguem pendentes.
-- **Energia** • Identificar o LED de brilho fraco após desligar e medir um intervalo mais longo sem alimentação externa. O teste de 97 s inclui a partida.
+- **Energia** • O LED do botão ficou fraco após desligar. O Yoga ligou ao abrir a tampa. O [ciclo de 1 h 19 min 06 s](docs/R5.md#desligamento-tampa-e-bateria) consumiu 0,15 Wh, incluindo a partida. Falta verificar se o brilho muda com a posição da tampa.
 
 ## Causas-raiz encontradas
 

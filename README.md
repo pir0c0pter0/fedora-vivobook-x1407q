@@ -91,9 +91,10 @@ camera capture and USB transfer speeds below come from the November tests.
   disabled during normal boot.**
 
 The installed kernel now provides `nf_tables` and `firewalld` was active.
-Suspend remains disabled. A faint light was observed after unplugged
-power-off. The short battery sample includes the following boot, so the
-off-state power draw remains unknown.
+Suspend remains disabled. The power button stayed dimly lit after shutdown.
+The Yoga started when the lid opened. The [longer battery test][yoga-r5]
+recorded a drop of 0.15 Wh over 1 h 19 min 06 s, including shutdown and
+startup. The cause of the glow remains unknown.
 
 **Live image.** The [1.87 GiB experimental ISO][yoga-live] is still the
 November 18 build. It reached login via emulated USB in QEMU ARM64.
