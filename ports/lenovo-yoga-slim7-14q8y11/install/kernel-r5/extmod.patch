@@ -1,0 +1,1472 @@
+--- a/extmod/extmod-edp3/phy-qcom-edp.c
++++ b/extmod/extmod-edp3/phy-qcom-edp.c
+@@ -117,6 +117,61 @@
+ 	bool is_edp;
+ };
+ 
++/*
++ * DIAG (extmod-edp3, Yoga Slim 7 14Q8Y11): knobs de teste, todos inertes por
++ * padrao; com os padroes o modulo e o driver da arvore + a correcao do PLL e do
++ * DP_PHY_VCO_DIV do Glymur (local/dtb-bisect-r5/phy-qcom-edp-glymur-pll-v2.patch).
++ * O kernel em uso nao tem CONFIG_DYNAMIC_DEBUG: os dev_dbg abaixo nao existem
++ * no binario; os DUMP ficam em dev_info porque so saem a pedido (regdump/fwdump).
++ */
++static int vco_div = -1;	/* >= 0: valor gravado em DP_PHY_VCO_DIV */
++module_param(vco_div, int, 0644);
++static bool ssc_off;		/* 1: nao programa SSC no PLL */
++module_param(ssc_off, bool, 0644);
++static bool regdump;		/* 1: despeja os registradores do PHY apos cada power_on */
++module_param(regdump, bool, 0644);
++/*
++ * fwdump (so no probe, antes de qualquer escrita): 1 = registradores do PHY
++ * como o firmware deixou; 2 = tambem controlador DP3 (link/p0), INTF_5 e RCGs
++ * do dispcc (enderecos fixos do Glymur, somente leitura).
++ */
++static int fwdump;
++module_param(fwdump, int, 0444);
++
++static void qcom_edp_diag_dump(struct device *dev, const char *tag, const char *name,
++			       void __iomem *base, u32 len)
++{
++	u32 off, v[4];
++	int i;
++
++	for (off = 0; off < len; off += 16) {
++		for (i = 0; i < 4; i++)
++			v[i] = off + 4 * i < len ? readl(base + off + 4 * i) : 0;
++		if (v[0] | v[1] | v[2] | v[3])	/* linhas zeradas omitidas */
++			dev_info(dev, "DUMP %s %s %03x: %08x %08x %08x %08x\n",
++				 tag, name, off, v[0], v[1], v[2], v[3]);
++	}
++}
++
++static void qcom_edp_diag_dump_phy(const struct qcom_edp *edp, const char *tag)
++{
++	qcom_edp_diag_dump(edp->dev, tag, "phy", edp->edp, 0x1d0);
++	qcom_edp_diag_dump(edp->dev, tag, "tx0", edp->tx0, 0x128);
++	qcom_edp_diag_dump(edp->dev, tag, "tx1", edp->tx1, 0x128);
++	qcom_edp_diag_dump(edp->dev, tag, "pll", edp->pll, 0x358);
++}
++
++static void qcom_edp_diag_dump_phys(struct device *dev, const char *name,
++				    phys_addr_t pa, u32 len)
++{
++	void __iomem *base = ioremap(pa, len);
++
++	if (!base)
++		return;
++	qcom_edp_diag_dump(dev, "fw", name, base, len);
++	iounmap(base);
++}
++
+ static const u8 dp_swing_hbr_rbr[4][4] = {
+ 	{ 0x07, 0x0f, 0x16, 0x1f },
+ 	{ 0x11, 0x1e, 0x1f, 0xff },
+@@ -286,8 +341,21 @@
+ 	0x00, 0x00, 0xa0, 0x00, 0x0a, 0x26, 0x0a, 0x03, 0x37, 0x03, 0x02, 0x02, 0x04,
+ };
+ 
++/*
++ * DP_PHY_VCO_DIV codes for RBR, HBR, HBR2, HBR3. The encoding is not the v4
++ * one (1 = /2, 2 = /4, 0 = /6 of the link bit rate).
++ *
++ * Only HBR2 is measured (Lenovo Yoga Slim 7 14Q8Y11, Glymur eDP PHY, HBR2 x2,
++ * 1920x1200@60, frames counted over 10 s): 0x0 gives 60 Hz, i.e. the 1350 MHz
++ * the clock framework is told (5.4 G / 4); 0x1 gives 40 Hz (5.4 G / 6) and the
++ * previous 0x2 gave 30 Hz (5.4 G / 8) and a black panel.
++ *
++ * RBR, HBR and HBR3 are untested and left as they were: the HBR3 value agrees
++ * with the measurement if the divider follows the bit rate (0x1 = /6), but by
++ * the same reading 0x0 would be /4 where RBR and HBR need /2.
++ */
+ static const u8 edp_phy_vco_div_cfg_v8[4] = {
+-	0x00, 0x00, 0x02, 0x01,
++	0x00, 0x00, 0x00, 0x01,
+ };
+ 
+ static int qcom_edp_phy_init(struct phy *phy)
+@@ -419,26 +487,26 @@
+ static int qcom_edp_set_vco_div(const struct qcom_edp *edp, unsigned long *pixel_freq)
+ {
+ 	const struct phy_configure_opts_dp *dp_opts = &edp->dp_opts;
+-	u32 vco_div;
++	u32 val;
+ 
+ 	switch (dp_opts->link_rate) {
+ 	case 1620:
+-		vco_div = edp->cfg->vco_div_cfg[0];
++		val = edp->cfg->vco_div_cfg[0];
+ 		*pixel_freq = 1620000000UL / 2;
+ 		break;
+ 
+ 	case 2700:
+-		vco_div = edp->cfg->vco_div_cfg[1];
++		val = edp->cfg->vco_div_cfg[1];
+ 		*pixel_freq = 2700000000UL / 2;
+ 		break;
+ 
+ 	case 5400:
+-		vco_div = edp->cfg->vco_div_cfg[2];
++		val = edp->cfg->vco_div_cfg[2];
+ 		*pixel_freq = 5400000000UL / 4;
+ 		break;
+ 
+ 	case 8100:
+-		vco_div = edp->cfg->vco_div_cfg[3];
++		val = edp->cfg->vco_div_cfg[3];
+ 		*pixel_freq = 8100000000UL / 6;
+ 		break;
+ 
+@@ -447,7 +515,10 @@
+ 		return -EINVAL;
+ 	}
+ 
+-	writel(vco_div, edp->edp + DP_PHY_VCO_DIV);
++	if (vco_div >= 0)
++		val = vco_div;
++
++	writel(val, edp->edp + DP_PHY_VCO_DIV);
+ 
+ 	return 0;
+ }
+@@ -916,13 +987,17 @@
+ 
+ 	switch (dp_opts->link_rate) {
+ 	case 1620:
++		step1 = 0x83;
++		step2 = 0x02;
++		break;
++
+ 	case 2700:
++	case 5400:
++		step1 = 0x18;
++		step2 = 0x02;
++		break;
++
+ 	case 8100:
+-		step1 = 0x5b;
+-		step2 = 0x02;
+-		break;
+-
+-	case 5400:
+ 		step1 = 0x5b;
+ 		step2 = 0x02;
+ 		break;
+@@ -952,32 +1027,53 @@
+ 	u32 lock_cmp2_mode0;
+ 	u32 code1_mode0;
+ 	u32 code2_mode0;
++	u32 vco_tune1_mode0;
++	u32 vco_tune2_mode0;
+ 	u32 hsclk_sel;
+ 
+ 	switch (dp_opts->link_rate) {
+ 	case 1620:
++		/* VCO 12,96 GHz / 8 (como qmp_v8_dp_serdes_tbl_rbr) */
+ 		hsclk_sel = 0x5;
+-		dec_start_mode0 = 0x34;
+-		div_frac_start2_mode0 = 0xc0;
+-		div_frac_start3_mode0 = 0x0b;
++		dec_start_mode0 = 0x54;
++		div_frac_start2_mode0 = 0x00;
++		div_frac_start3_mode0 = 0x06;
+ 		lock_cmp1_mode0 = 0x37;
+ 		lock_cmp2_mode0 = 0x04;
+-		code1_mode0 = 0x71;
+-		code2_mode0 = 0x0c;
++		code1_mode0 = 0x8d;
++		code2_mode0 = 0x27;
++		vco_tune1_mode0 = 0xfe;
++		vco_tune2_mode0 = 0x00;
+ 		break;
+ 
+ 	case 2700:
+-		hsclk_sel = 0x3;
+-		dec_start_mode0 = 0x34;
+-		div_frac_start2_mode0 = 0xc0;
+-		div_frac_start3_mode0 = 0x0b;
++		/* VCO 10,8 GHz / 4 (como qmp_v8_dp_serdes_tbl_hbr) */
++		hsclk_sel = 0x4;
++		dec_start_mode0 = 0x46;
++		div_frac_start2_mode0 = 0x00;
++		div_frac_start3_mode0 = 0x05;
+ 		lock_cmp1_mode0 = 0x07;
+ 		lock_cmp2_mode0 = 0x07;
+-		code1_mode0 = 0x71;
+-		code2_mode0 = 0x0c;
++		code1_mode0 = 0xf6;
++		code2_mode0 = 0x20;
++		vco_tune1_mode0 = 0xae;
++		vco_tune2_mode0 = 0x02;
+ 		break;
+ 
+ 	case 5400:
++		/* VCO 10,8 GHz / 2 (como qmp_v8_dp_serdes_tbl_hbr2) */
++		hsclk_sel = 0x3;
++		dec_start_mode0 = 0x46;
++		div_frac_start2_mode0 = 0x00;
++		div_frac_start3_mode0 = 0x05;
++		lock_cmp1_mode0 = 0x10;
++		lock_cmp2_mode0 = 0x0e;
++		code1_mode0 = 0xf6;
++		code2_mode0 = 0x20;
++		vco_tune1_mode0 = 0xae;
++		vco_tune2_mode0 = 0x02;
++		break;
++
+ 	case 8100:
+ 		hsclk_sel = 0x2;
+ 		dec_start_mode0 = 0x4f;
+@@ -987,6 +1083,8 @@
+ 		lock_cmp2_mode0 = 0x15;
+ 		code1_mode0 = 0x14;
+ 		code2_mode0 = 0x25;
++		vco_tune1_mode0 = 0xa0;
++		vco_tune2_mode0 = 0x01;
+ 		break;
+ 
+ 	default:
+@@ -1022,8 +1120,8 @@
+ 	writel(0x00, edp->pll + DP_QSERDES_V8_COM_VCO_TUNE_CTRL);
+ 	writel(0x1f, edp->pll + DP_QSERDES_V8_COM_BIAS_EN_CLKBUFLR_EN);
+ 	writel(0x00, edp->pll + DP_QSERDES_V8_COM_CORE_CLK_EN);
+-	writel(0xa0, edp->pll + DP_QSERDES_V8_COM_VCO_TUNE1_MODE0);
+-	writel(0x01, edp->pll + DP_QSERDES_V8_COM_VCO_TUNE2_MODE0);
++	writel(vco_tune1_mode0, edp->pll + DP_QSERDES_V8_COM_VCO_TUNE1_MODE0);
++	writel(vco_tune2_mode0, edp->pll + DP_QSERDES_V8_COM_VCO_TUNE2_MODE0);
+ 
+ 	writel(code1_mode0, edp->pll + DP_QSERDES_V8_COM_BIN_VCOCAL_CMP_CODE1_MODE0);
+ 	writel(code2_mode0, edp->pll + DP_QSERDES_V8_COM_BIN_VCOCAL_CMP_CODE2_MODE0);
+@@ -1099,8 +1197,11 @@
+ 	u8 cfg1;
+ 
+ 	ret = edp->cfg->ver_ops->com_power_on(edp);
+-	if (ret)
++	if (ret) {
++		dev_err(edp->dev, "DIAG com_power_on (CMN_STATUS) ret=%d rate=%u lanes=%u\n",
++			ret, edp->dp_opts.link_rate, edp->dp_opts.lanes);
+ 		return ret;
++	}
+ 
+ 	ret = edp->cfg->ver_ops->com_ldo_config(edp);
+ 	if (ret)
+@@ -1109,7 +1210,7 @@
+ 	writel(0x00, edp->tx0 + TXn_LANE_MODE_1);
+ 	writel(0x00, edp->tx1 + TXn_LANE_MODE_1);
+ 
+-	if (edp->dp_opts.ssc) {
++	if (edp->dp_opts.ssc && !ssc_off) {
+ 		ret = qcom_edp_configure_ssc(edp);
+ 		if (ret)
+ 			return ret;
+@@ -1147,8 +1248,11 @@
+ 	writel(0x09, edp->edp + DP_PHY_CFG);
+ 
+ 	ret = edp->cfg->ver_ops->com_resetsm_cntrl(edp);
+-	if (ret)
++	if (ret) {
++		dev_err(edp->dev, "DIAG resetsm (C_READY) ret=%d rate=%u lanes=%u\n",
++			ret, edp->dp_opts.link_rate, edp->dp_opts.lanes);
+ 		return ret;
++	}
+ 
+ 	writel(0x19, edp->edp + DP_PHY_CFG);
+ 	writel(0x1f, edp->tx0 + TXn_HIGHZ_DRVR_EN);
+@@ -1202,6 +1306,11 @@
+ 
+ 	ret = readl_poll_timeout(edp->edp + DP_PHY_STATUS,
+ 				 val, val & BIT(1), 500, 10000);
++	dev_dbg(edp->dev, "DIAG power_on rate=%u lanes=%u ssc=%u ssc_off=%d VCO_DIV=0x%x DP_PHY_STATUS=0x%x ret=%d\n",
++		 edp->dp_opts.link_rate, edp->dp_opts.lanes, edp->dp_opts.ssc, ssc_off,
++		 readl(edp->edp + DP_PHY_VCO_DIV), val, ret);
++	if (regdump)
++		qcom_edp_diag_dump_phy(edp, "linux");
+ 	if (ret)
+ 		return ret;
+ 
+@@ -1385,7 +1494,7 @@
+ 	char name[64];
+ 	int ret;
+ 
+-	data = devm_kzalloc_flex(edp->dev, *data, hws, 2);
++	data = devm_kzalloc(edp->dev, struct_size(data, hws, 2), GFP_KERNEL);
+ 	if (!data)
+ 		return -ENOMEM;
+ 	data->num = 2;
+@@ -1419,7 +1528,7 @@
+ 	struct qcom_edp *edp;
+ 	int ret;
+ 
+-	edp = devm_kzalloc_obj(dev, *edp);
++	edp = devm_kzalloc(dev, sizeof(*edp), GFP_KERNEL);
+ 	if (!edp)
+ 		return -ENOMEM;
+ 
+@@ -1446,6 +1555,27 @@
+ 	edp->num_clks = devm_clk_bulk_get_all(dev, &edp->clks);
+ 	if (edp->num_clks < 0)
+ 		return dev_err_probe(dev, edp->num_clks, "failed to get clocks\n");
++
++	if (fwdump > 0) {
++		int i;
++
++		/*
++		 * So o cfg_ahb, e fica ligado de proposito: desligar aqui
++		 * cortaria o acesso que o firmware deixou. Nada e escrito.
++		 */
++		for (i = 0; i < edp->num_clks; i++)
++			if (edp->clks[i].id && !strcmp(edp->clks[i].id, "cfg_ahb"))
++				clk_prepare_enable(edp->clks[i].clk);
++
++		qcom_edp_diag_dump_phy(edp, "fw");
++		if (fwdump > 1 && of_device_is_compatible(dev->of_node, "qcom,glymur-dp-phy")) {
++			qcom_edp_diag_dump_phys(dev, "dp_link", 0x0af6d000, 0xc00);
++			qcom_edp_diag_dump_phys(dev, "dp_p0", 0x0af6e000, 0x400);
++			qcom_edp_diag_dump_phys(dev, "intf_5", 0x0ae3a000, 0x400);
++			qcom_edp_diag_dump_phys(dev, "dispcc_rcg_mdp", 0x0af08150, 0x10);
++			qcom_edp_diag_dump_phys(dev, "dispcc_rcg_dptx3", 0x0af08310, 0x40);
++		}
++	}
+ 
+ 	edp->supplies[0].supply = "vdda-phy";
+ 	edp->supplies[1].supply = "vdda-pll";
+--- a/extmod/extmod-ov08x40-reset-retry/ov08x40.c
++++ b/extmod/extmod-ov08x40-reset-retry/ov08x40.c
+@@ -1920,6 +1920,10 @@
+ 	/* Get out of from software reset */
+ 	ret = ov08x40_write_reg(ov08x, OV08X40_REG_SOFTWARE_RST,
+ 				OV08X40_REG_VALUE_08BIT, OV08X40_SOFTWARE_RST);
++	/* The CCI timeout path resets a stalled controller. Reset is idempotent. */
++	if (ret == -ETIMEDOUT)
++		ret = ov08x40_write_reg(ov08x, OV08X40_REG_SOFTWARE_RST,
++					OV08X40_REG_VALUE_08BIT, OV08X40_SOFTWARE_RST);
+ 	if (ret) {
+ 		dev_err(ov08x->dev, "%s failed to set powerup registers\n",
+ 			__func__);
+@@ -2280,7 +2284,7 @@
+ 	int ret;
+ 	bool full_power;
+ 
+-	ov08x = devm_kzalloc_obj(&client->dev, *ov08x);
++	ov08x = devm_kzalloc(&client->dev, sizeof(*ov08x), GFP_KERNEL);
+ 	if (!ov08x)
+ 		return -ENOMEM;
+ 
+--- a/extmod/extmod-pm8010/qcom-pm8008-regulator.c
++++ b/extmod/extmod-pm8010/qcom-pm8008-regulator.c
+@@ -8,6 +8,7 @@
+ #include <linux/array_size.h>
+ #include <linux/bits.h>
+ #include <linux/device.h>
++#include <linux/i2c.h>
+ #include <linux/math.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+@@ -24,8 +25,18 @@
+ 
+ #define LDO_VSET_LB_REG			0x40
+ 
++#define LDO_MODE_CTL1_REG		0x45
++#define MODE_PRIMARY_MASK		GENMASK(2, 0)
++#define LDO_MODE_NPM			7
++#define LDO_MODE_LPM			4
++
+ #define LDO_ENABLE_REG			0x46
+ #define ENABLE_BIT			BIT(7)
++
++#define LDO_STATUS1_REG		0x08
++#define MODE_STATE_MASK		GENMASK(1, 0)
++#define MODE_STATE_NPM			3
++#define MODE_STATE_LPM			2
+ 
+ struct pm8008_regulator {
+ 	struct regmap		*regmap;
+@@ -39,24 +50,59 @@
+ 	unsigned int			base;
+ 	int				min_dropout_uV;
+ 	const struct linear_range	*voltage_range;
+-};
+-
+-static const struct linear_range nldo_ranges[] = {
++	int				n_linear_ranges;
++};
++
++struct pm8008_match_data {
++	const bool has_stepper_ctl_reg;
++	const struct pm8008_regulator_data *regulator_data;
++	const int num_regulators;
++};
++
++static const struct linear_range pm8008_nldo_ranges[] = {
+ 	REGULATOR_LINEAR_RANGE(528000, 0, 122, 8000),
+ };
+ 
+-static const struct linear_range pldo_ranges[] = {
++static const struct linear_range pm8008_pldo_ranges[] = {
+ 	REGULATOR_LINEAR_RANGE(1504000, 0, 237, 8000),
+ };
+ 
++static const struct linear_range pm8010_nldo_ranges[] = {
++	REGULATOR_LINEAR_RANGE(528000, 0, 127, 8000),
++};
++
++static const struct linear_range pm8010_pldo_ranges[] = {
++	REGULATOR_LINEAR_RANGE(1504000, 0, 255, 8000),
++};
++
++static const struct linear_range pm8010_pldo_lv_ranges[] = {
++	REGULATOR_LINEAR_RANGE(1800000, 0,  2,  200000),
++	REGULATOR_LINEAR_RANGE(2608000, 3,  28, 16000),
++	REGULATOR_LINEAR_RANGE(3104000, 29, 30, 96000),
++	REGULATOR_LINEAR_RANGE(3312000, 31, 31, 0),
++};
++
++#define PM8008_REGULATOR(_name, _supply, _base, _dropout, _range)	\
++	{ _name, _supply, _base, _dropout, _range, ARRAY_SIZE(_range) }
++
+ static const struct pm8008_regulator_data pm8008_reg_data[] = {
+-	{ "ldo1", "vdd-l1-l2", 0x4000, 225000, nldo_ranges, },
+-	{ "ldo2", "vdd-l1-l2", 0x4100, 225000, nldo_ranges, },
+-	{ "ldo3", "vdd-l3-l4", 0x4200, 300000, pldo_ranges, },
+-	{ "ldo4", "vdd-l3-l4", 0x4300, 300000, pldo_ranges, },
+-	{ "ldo5", "vdd-l5",    0x4400, 200000, pldo_ranges, },
+-	{ "ldo6", "vdd-l6",    0x4500, 200000, pldo_ranges, },
+-	{ "ldo7", "vdd-l7",    0x4600, 200000, pldo_ranges, },
++	PM8008_REGULATOR("ldo1", "vdd-l1-l2", 0x4000, 225000, pm8008_nldo_ranges),
++	PM8008_REGULATOR("ldo2", "vdd-l1-l2", 0x4100, 225000, pm8008_nldo_ranges),
++	PM8008_REGULATOR("ldo3", "vdd-l3-l4", 0x4200, 300000, pm8008_pldo_ranges),
++	PM8008_REGULATOR("ldo4", "vdd-l3-l4", 0x4300, 300000, pm8008_pldo_ranges),
++	PM8008_REGULATOR("ldo5", "vdd-l5",    0x4400, 200000, pm8008_pldo_ranges),
++	PM8008_REGULATOR("ldo6", "vdd-l6",    0x4500, 200000, pm8008_pldo_ranges),
++	PM8008_REGULATOR("ldo7", "vdd-l7",    0x4600, 200000, pm8008_pldo_ranges),
++};
++
++static const struct pm8008_regulator_data pm8010_reg_data[] = {
++	PM8008_REGULATOR("ldo1", "vdd-l1-l2", 0x4000, 172000, pm8010_nldo_ranges),
++	PM8008_REGULATOR("ldo2", "vdd-l1-l2", 0x4100, 172000, pm8010_nldo_ranges),
++	PM8008_REGULATOR("ldo3", "vdd-l3-l4", 0x4200, 80000, pm8010_pldo_lv_ranges),
++	PM8008_REGULATOR("ldo4", "vdd-l3-l4", 0x4300, 80000, pm8010_pldo_lv_ranges),
++	PM8008_REGULATOR("ldo5", "vdd-l5",    0x4400, 296000, pm8010_pldo_ranges),
++	PM8008_REGULATOR("ldo6", "vdd-l6",    0x4500, 80000, pm8010_pldo_lv_ranges),
++	PM8008_REGULATOR("ldo7", "vdd-l7",    0x4600, 296000, pm8010_pldo_ranges),
+ };
+ 
+ static int pm8008_regulator_set_voltage_sel(struct regulator_dev *rdev, unsigned int sel)
+@@ -99,8 +145,53 @@
+ 	return regulator_map_voltage_linear_range(rdev, uV, INT_MAX);
+ }
+ 
++static int pm8010_regulator_set_mode(struct regulator_dev *rdev, unsigned int mode)
++{
++	struct pm8008_regulator *preg = rdev_get_drvdata(rdev);
++	unsigned int val;
++
++	switch (mode) {
++	case REGULATOR_MODE_NORMAL:
++		val = LDO_MODE_NPM;
++		break;
++	case REGULATOR_MODE_IDLE:
++		val = LDO_MODE_LPM;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	return regmap_update_bits(preg->regmap, preg->base + LDO_MODE_CTL1_REG,
++				   MODE_PRIMARY_MASK, val);
++}
++
++static unsigned int pm8010_regulator_get_mode(struct regulator_dev *rdev)
++{
++	struct pm8008_regulator *preg = rdev_get_drvdata(rdev);
++	unsigned int val;
++	int ret;
++
++	ret = regmap_read(preg->regmap, preg->base + LDO_STATUS1_REG, &val);
++	if (ret < 0)
++		return REGULATOR_MODE_INVALID;
++
++	return (val & MODE_STATE_MASK) == MODE_STATE_NPM ?
++		REGULATOR_MODE_NORMAL : REGULATOR_MODE_IDLE;
++}
++
++static unsigned int pm8010_regulator_of_map_mode(unsigned int mode)
++{
++	switch (mode) {
++	case REGULATOR_MODE_NORMAL:
++	case REGULATOR_MODE_IDLE:
++		return mode;
++	default:
++		return REGULATOR_MODE_INVALID;
++	}
++}
++
+ static const struct regulator_ops pm8008_regulator_ops = {
+-	.list_voltage		= regulator_list_voltage_linear,
++	.list_voltage		= regulator_list_voltage_linear_range,
+ 	.set_voltage_sel	= pm8008_regulator_set_voltage_sel,
+ 	.get_voltage_sel	= pm8008_regulator_get_voltage_sel,
+ 	.enable			= regulator_enable_regmap,
+@@ -108,8 +199,20 @@
+ 	.is_enabled		= regulator_is_enabled_regmap,
+ };
+ 
++static const struct regulator_ops pm8010_regulator_ops = {
++	.list_voltage		= regulator_list_voltage_linear_range,
++	.set_voltage_sel	= pm8008_regulator_set_voltage_sel,
++	.get_voltage_sel	= pm8008_regulator_get_voltage_sel,
++	.enable			= regulator_enable_regmap,
++	.disable		= regulator_disable_regmap,
++	.is_enabled		= regulator_is_enabled_regmap,
++	.set_mode		= pm8010_regulator_set_mode,
++	.get_mode		= pm8010_regulator_get_mode,
++};
++
+ static int pm8008_regulator_probe(struct platform_device *pdev)
+ {
++	const struct pm8008_match_data *match_data;
+ 	const struct pm8008_regulator_data *data;
+ 	struct regulator_config config = {};
+ 	struct device *dev = &pdev->dev;
+@@ -117,17 +220,30 @@
+ 	struct regulator_desc *desc;
+ 	struct regulator_dev *rdev;
+ 	struct regmap *regmap;
++	const struct platform_device_id *id;
+ 	unsigned int val;
++	bool is_pm8010;
+ 	int ret, i;
++
++	id = platform_get_device_id(pdev);
++	if (!id)
++		return dev_err_probe(dev, -ENODEV, "Missing platform device id\n");
++
++	match_data = (const struct pm8008_match_data *)id->driver_data;
++	if (!match_data)
++		return dev_err_probe(dev, -ENODATA, "Missing driver match data\n");
+ 
+ 	regmap = dev_get_regmap(dev->parent, "secondary");
+ 	if (!regmap)
+ 		return -EINVAL;
+ 
+-	for (i = 0; i < ARRAY_SIZE(pm8008_reg_data); i++) {
+-		data = &pm8008_reg_data[i];
+-
+-		preg = devm_kzalloc_obj(dev, *preg);
++	is_pm8010 = of_device_is_compatible(to_i2c_client(dev->parent)->dev.of_node,
++					    "qcom,pm8010-i2c");
++
++	for (i = 0; i < match_data->num_regulators; i++) {
++		data = &match_data->regulator_data[i];
++
++		preg = devm_kzalloc(dev, sizeof(*preg), GFP_KERNEL);
+ 		if (!preg)
+ 			return -ENOMEM;
+ 
+@@ -140,23 +256,28 @@
+ 		desc->supply_name = data->supply_name;
+ 		desc->of_match = data->name;
+ 		desc->regulators_node = of_match_ptr("regulators");
+-		desc->ops = &pm8008_regulator_ops;
++		desc->ops = is_pm8010 ? &pm8010_regulator_ops : &pm8008_regulator_ops;
++		if (is_pm8010)
++			desc->of_map_mode = pm8010_regulator_of_map_mode;
+ 		desc->type = REGULATOR_VOLTAGE;
+ 		desc->owner = THIS_MODULE;
+ 
+ 		desc->linear_ranges = data->voltage_range;
+-		desc->n_linear_ranges = 1;
+-		desc->uV_step = desc->linear_ranges[0].step;
+-		desc->min_uV = desc->linear_ranges[0].min;
+-		desc->n_voltages = linear_range_values_in_range(&desc->linear_ranges[0]);
+-
+-		ret = regmap_read(regmap, preg->base + LDO_STEPPER_CTL_REG, &val);
+-		if (ret < 0) {
+-			dev_err(dev, "failed to read step rate: %d\n", ret);
+-			return ret;
++		desc->n_linear_ranges = data->n_linear_ranges;
++		desc->n_voltages = linear_range_values_in_range_array(desc->linear_ranges,
++						      desc->n_linear_ranges);
++
++		if (match_data->has_stepper_ctl_reg) {
++			ret = regmap_read(regmap, preg->base + LDO_STEPPER_CTL_REG, &val);
++			if (ret < 0) {
++				dev_err(dev, "failed to read step rate: %d\n", ret);
++				return ret;
++			}
++			val &= STEP_RATE_MASK;
++			desc->ramp_delay = DEFAULT_VOLTAGE_STEPPER_RATE >> val;
++		} else {
++			desc->ramp_delay = DEFAULT_VOLTAGE_STEPPER_RATE;
+ 		}
+-		val &= STEP_RATE_MASK;
+-		desc->ramp_delay = DEFAULT_VOLTAGE_STEPPER_RATE >> val;
+ 
+ 		desc->min_dropout_uV = data->min_dropout_uV;
+ 
+@@ -179,8 +300,21 @@
+ 	return 0;
+ }
+ 
++static const struct pm8008_match_data pm8008_data = {
++	.has_stepper_ctl_reg = true,
++	.regulator_data = pm8008_reg_data,
++	.num_regulators = ARRAY_SIZE(pm8008_reg_data),
++};
++
++static const struct pm8008_match_data pm8010_data = {
++	.has_stepper_ctl_reg = false,
++	.regulator_data = pm8010_reg_data,
++	.num_regulators = ARRAY_SIZE(pm8010_reg_data),
++};
++
+ static const struct platform_device_id pm8008_regulator_id_table[] = {
+-	{ .name = "pm8008-regulator" },
++	{ .name = "pm8008-regulator", .driver_data = (kernel_ulong_t)&pm8008_data },
++	{ .name = "pm8010-regulator", .driver_data = (kernel_ulong_t)&pm8010_data },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(platform, pm8008_regulator_id_table);
+--- a/extmod/extmod-pm8010/qcom-pm8008.c
++++ b/extmod/extmod-pm8010/qcom-pm8008.c
+@@ -34,6 +34,7 @@
+ 	PM8008_GPIO1,
+ 	PM8008_GPIO2,
+ 	PM8008_NUM_PERIPHS,
++	PM8010_NUM_PERIPHS = 2,
+ };
+ 
+ #define PM8008_PERIPH_0_BASE	0x900
+@@ -55,6 +56,10 @@
+ #define PM8008_IRQ_GPIO1	6
+ #define PM8008_IRQ_GPIO2	7
+ 
++#define PM8010_IRQ_MISC_MBG_FAULT	0
++/* 1-3 are unused */
++#define PM8010_IRQ_MISC_LDO_OCP	4
++
+ enum {
+ 	SET_TYPE_INDEX,
+ 	POLARITY_HI_INDEX,
+@@ -86,6 +91,12 @@
+ 	_IRQ(PM8008_IRQ_TEMP_ALARM,   PM8008_TEMP_ALARM,BIT(0), IRQ_TYPE_SENSE_MASK),
+ 	_IRQ(PM8008_IRQ_GPIO1,	      PM8008_GPIO1,	BIT(0), IRQ_TYPE_SENSE_MASK),
+ 	_IRQ(PM8008_IRQ_GPIO2,	      PM8008_GPIO2,	BIT(0), IRQ_TYPE_SENSE_MASK),
++};
++
++static const struct regmap_irq pm8010_irqs[] = {
++	_IRQ(PM8010_IRQ_MISC_MBG_FAULT, PM8008_MISC, BIT(0), IRQ_TYPE_EDGE_RISING),
++	_IRQ(PM8010_IRQ_MISC_LDO_OCP, PM8008_MISC, BIT(4), IRQ_TYPE_EDGE_RISING),
++	_IRQ(PM8008_IRQ_TEMP_ALARM, PM8008_TEMP_ALARM, BIT(0), IRQ_TYPE_SENSE_MASK),
+ };
+ 
+ static const unsigned int pm8008_periph_base[] = {
+@@ -158,6 +169,25 @@
+ 	.get_irq_reg		= pm8008_get_irq_reg,
+ };
+ 
++static const struct regmap_irq_chip pm8010_irq_chip = {
++	.name			= "pm8010",
++	.main_status		= I2C_INTR_STATUS_BASE,
++	.num_main_regs		= 1,
++	.irqs			= pm8010_irqs,
++	.num_irqs		= ARRAY_SIZE(pm8010_irqs),
++	.num_regs		= PM8010_NUM_PERIPHS,
++	.status_base		= INT_LATCHED_STS_OFFSET,
++	.mask_base		= INT_EN_CLR_OFFSET,
++	.unmask_base		= INT_EN_SET_OFFSET,
++	.mask_unmask_non_inverted = true,
++	.ack_base		= INT_LATCHED_CLR_OFFSET,
++	.config_base		= pm8008_config_regs,
++	.num_config_bases	= ARRAY_SIZE(pm8008_config_regs),
++	.num_config_regs	= PM8010_NUM_PERIPHS,
++	.set_type_config	= pm8008_set_type_config,
++	.get_irq_reg		= pm8008_get_irq_reg,
++};
++
+ static const struct regmap_config qcom_mfd_regmap_cfg = {
+ 	.name		= "primary",
+ 	.reg_bits	= 16,
+@@ -179,8 +209,30 @@
+ 
+ static const struct mfd_cell pm8008_cells[] = {
+ 	MFD_CELL_NAME("pm8008-regulator"),
+-	MFD_CELL_RES("qpnp-temp-alarm", pm8008_temp_res),
++	MFD_CELL_RES("spmi-temp-alarm", pm8008_temp_res),
+ 	MFD_CELL_NAME("pm8008-gpio"),
++};
++
++static const struct mfd_cell pm8010_cells[] = {
++	MFD_CELL_NAME("pm8010-regulator"),
++	MFD_CELL_RES("spmi-temp-alarm", pm8008_temp_res),
++	MFD_CELL_NAME("pm8008-gpio"),
++};
++
++static const struct mfd_cell pm8008_no_irq_cells[] = {
++	MFD_CELL_NAME("pm8008-regulator"),
++};
++
++static const struct mfd_cell pm8010_no_irq_cells[] = {
++	MFD_CELL_NAME("pm8010-regulator"),
++};
++
++struct pm8008_match_data {
++	const struct regmap_irq_chip *irq_chip_desc;
++	const struct mfd_cell *mfd_cells;
++	const struct mfd_cell *no_irq_mfd_cells;
++	int num_mfd_cells;
++	int no_irq_num_mfd_cells;
+ };
+ 
+ static void devm_irq_domain_fwnode_release(void *data)
+@@ -192,14 +244,21 @@
+ 
+ static int pm8008_probe(struct i2c_client *client)
+ {
+-	struct regmap_irq_chip_data *irq_data;
++	struct regmap_irq_chip_data *irq_data = NULL;
++	const struct pm8008_match_data *data;
+ 	struct device *dev = &client->dev;
+ 	struct regmap *regmap, *regmap2;
+ 	struct fwnode_handle *fwnode;
++	const struct mfd_cell *cells;
+ 	struct i2c_client *dummy;
+ 	struct gpio_desc *reset;
++	int num_cells;
+ 	char *name;
+ 	int ret;
++
++	data = device_get_match_data(dev);
++	if (!data)
++		return dev_err_probe(dev, -ENODATA, "Missing driver match data\n");
+ 
+ 	dummy = devm_i2c_new_dummy_device(dev, client->adapter, client->addr + 1);
+ 	if (IS_ERR(dummy)) {
+@@ -231,37 +290,62 @@
+ 	 */
+ 	usleep_range(1000, 2000);
+ 
+-	name = devm_kasprintf(dev, GFP_KERNEL, "%pOF-internal", dev->of_node);
+-	if (!name)
+-		return -ENOMEM;
+-
+-	name = strreplace(name, '/', ':');
+-
+-	fwnode = irq_domain_alloc_named_fwnode(name);
+-	if (!fwnode)
+-		return -ENOMEM;
+-
+-	ret = devm_add_action_or_reset(dev, devm_irq_domain_fwnode_release, fwnode);
+-	if (ret)
+-		return ret;
+-
+-	ret = devm_regmap_add_irq_chip_fwnode(dev, fwnode, regmap, client->irq,
+-				IRQF_SHARED, 0, &pm8008_irq_chip, &irq_data);
+-	if (ret) {
+-		dev_err(dev, "failed to add IRQ chip: %d\n", ret);
+-		return ret;
++	if (client->irq) {
++		name = devm_kasprintf(dev, GFP_KERNEL, "%pOF-internal", dev->of_node);
++		if (!name)
++			return -ENOMEM;
++
++		name = strreplace(name, '/', ':');
++
++		fwnode = irq_domain_alloc_named_fwnode(name);
++		if (!fwnode)
++			return -ENOMEM;
++
++		ret = devm_add_action_or_reset(dev, devm_irq_domain_fwnode_release, fwnode);
++		if (ret)
++			return ret;
++
++		ret = devm_regmap_add_irq_chip_fwnode(dev, fwnode, regmap, client->irq,
++						       IRQF_SHARED, 0, data->irq_chip_desc,
++						       &irq_data);
++		if (ret) {
++			dev_err(dev, "failed to add IRQ chip: %d\n", ret);
++			return ret;
++		}
++
++		/* Needed by GPIO driver. */
++		dev_set_drvdata(dev, regmap_irq_get_domain(irq_data));
++		cells = data->mfd_cells;
++		num_cells = data->num_mfd_cells;
++	} else {
++		cells = data->no_irq_mfd_cells;
++		num_cells = data->no_irq_num_mfd_cells;
+ 	}
+ 
+-	/* Needed by GPIO driver. */
+-	dev_set_drvdata(dev, regmap_irq_get_domain(irq_data));
+-
+-	return devm_mfd_add_devices(dev, PLATFORM_DEVID_AUTO, pm8008_cells,
+-				ARRAY_SIZE(pm8008_cells), NULL, 0,
+-				regmap_irq_get_domain(irq_data));
++	return devm_mfd_add_devices(dev, PLATFORM_DEVID_AUTO, cells,
++				    num_cells, NULL, 0,
++				    regmap_irq_get_domain(irq_data));
+ }
+ 
++static const struct pm8008_match_data pm8008_data = {
++	.irq_chip_desc = &pm8008_irq_chip,
++	.mfd_cells = pm8008_cells,
++	.no_irq_mfd_cells = pm8008_no_irq_cells,
++	.num_mfd_cells = ARRAY_SIZE(pm8008_cells),
++	.no_irq_num_mfd_cells = ARRAY_SIZE(pm8008_no_irq_cells),
++};
++
++static const struct pm8008_match_data pm8010_data = {
++	.irq_chip_desc = &pm8010_irq_chip,
++	.mfd_cells = pm8010_cells,
++	.no_irq_mfd_cells = pm8010_no_irq_cells,
++	.num_mfd_cells = ARRAY_SIZE(pm8010_cells),
++	.no_irq_num_mfd_cells = ARRAY_SIZE(pm8010_no_irq_cells),
++};
++
+ static const struct of_device_id pm8008_match[] = {
+-	{ .compatible = "qcom,pm8008", },
++	{ .compatible = "qcom,pm8008", .data = &pm8008_data },
++	{ .compatible = "qcom,pm8010-i2c", .data = &pm8010_data },
+ 	{ },
+ };
+ MODULE_DEVICE_TABLE(of, pm8008_match);
+--- a/extmod/extmod-usb3-20261117/phy-qcom-qmp-combo.c
++++ b/extmod/extmod-usb3-20261117/phy-qcom-qmp-combo.c
+@@ -354,7 +354,7 @@
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_DIV_FRAC_START2_MODE1, 0xaa),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_DIV_FRAC_START3_MODE1, 0x01),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_HSCLK_SEL_1, 0x13),
+-	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_INTEGLOOP_GAIN0_MODE1, 0x3f),
++	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_INTEGLOOP_GAIN0_MODE1, 0xff),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_VCO_TUNE1_MODE1, 0x4d),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_VCO_TUNE2_MODE1, 0x03),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_BIN_VCOCAL_CMP_CODE1_MODE1, 0x95),
+@@ -375,11 +375,11 @@
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_DIV_FRAC_START2_MODE0, 0xaa),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_DIV_FRAC_START3_MODE0, 0x01),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_HSCLK_HS_SWITCH_SEL_1, 0x00),
+-	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_INTEGLOOP_GAIN0_MODE0, 0x3f),
++	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_INTEGLOOP_GAIN0_MODE0, 0xff),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_VCO_TUNE1_MODE0, 0x4d),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_VCO_TUNE2_MODE0, 0x03),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_BG_TIMER, 0x0a),
+-	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_SSC_EN_CENTER, 0x00),
++	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_SSC_EN_CENTER, 0x01),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_SSC_PER1, 0x62),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_SSC_PER2, 0x02),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_SYSCLK_BUF_ENABLE, 0x0a),
+@@ -394,11 +394,11 @@
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_CMN_CONFIG_1, 0x76),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_SVS_MODE_CLK_SEL, 0x0a),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_BIN_VCOCAL_HSCLK_SEL_1, 0x01),
+-	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_PLL_SPARE_FOR_ECO, 0x40),
++	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_PLL_SPARE_FOR_ECO, 0x00),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_DCC_CAL_1, 0x40),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_DCC_CAL_2, 0x01),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_DCC_CAL_3, 0x60),
+-	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_PSM_CAL_EN, 0x05),
++	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_PSM_CAL_EN, 0x25),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_CLK_FWD_CONFIG_1, 0x33),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_USB43_COM_IP_CTRL_AND_DP_SEL, 0xaf),
+ };
+@@ -423,7 +423,7 @@
+ 	QMP_PHY_INIT_CFG(QPHY_V8_USB43_PCS_ALIGN_DETECT_CONFIG2, 0x30),
+ 	QMP_PHY_INIT_CFG(QPHY_V8_USB43_PCS_PCS_TX_RX_CONFIG, 0x0c),
+ 	QMP_PHY_INIT_CFG(QPHY_V8_USB43_PCS_EQ_CONFIG1, 0x4b),
+-	QMP_PHY_INIT_CFG(QPHY_V8_USB43_PCS_EQ_CONFIG5, 0x10),
++	QMP_PHY_INIT_CFG(QPHY_V8_USB43_PCS_EQ_CONFIG5, 0x00),
+ };
+ 
+ static const struct qmp_phy_init_tbl glymur_usb43dp_pcs_usb_tbl[] = {
+@@ -432,17 +432,17 @@
+ };
+ 
+ static const struct qmp_phy_init_tbl glymur_usb43dp_lalb_tbl[] = {
+-	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CLKBUF_ENABLE, 0x81),
++	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CLKBUF_ENABLE, 0x85),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_TX_LVL_UPDATE_CTRL, 0x0d),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_PCIE5_TOP_LDO_CODE_CTRL1, 0x00),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_PCIE5_TOP_LDO_CODE_CTRL2, 0x00),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_PCIE5_TOP_LDO_CODE_CTRL3, 0x80),
+-	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_PCIE5_TOP_LDO_CODE_CTRL4, 0x8D),
++	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_PCIE5_TOP_LDO_CODE_CTRL4, 0x8e),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_TRANSMITTER_EN_CTRL, 0x13),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_LANE_MODE_1, 0x0c),
+-	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_LANE_MODE_2, 0x00),
++	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_LANE_MODE_2, 0x40),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_LANE_MODE_3, 0x11),
+-	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_LANE_MODE_4, 0x11),
++	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_LANE_MODE_4, 0x01),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_TX0_RESTRIM_CAL_CTRL, 0x20),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_TX1_RESTRIM_CAL_CTRL, 0x02),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_TX0_RESTRIM_POST_CAL_OFFSET, 0x10),
+@@ -458,14 +458,14 @@
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_RX_MODE_RATE_0_1_B5, 0x26),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_RX_MODE_RATE_0_1_B6, 0x12),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_RX_MODE_RATE_0_1_B7, 0x2a),
+-	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_RX_MODE_RATE2_B0, 0x4c),
+-	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_RX_MODE_RATE2_B1, 0xc4),
+-	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_RX_MODE_RATE2_B2, 0x38),
++	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_RX_MODE_RATE2_B0, 0x1c),
++	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_RX_MODE_RATE2_B1, 0x93),
++	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_RX_MODE_RATE2_B2, 0x7c),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_RX_MODE_RATE2_B3, 0x64),
+-	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_RX_MODE_RATE2_B4, 0x0c),
+-	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_RX_MODE_RATE2_B5, 0x4b),
++	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_RX_MODE_RATE2_B4, 0x04),
++	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_RX_MODE_RATE2_B5, 0x57),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_RX_MODE_RATE2_B6, 0x12),
+-	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_RX_MODE_RATE2_B7, 0x0a),
++	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_RX_MODE_RATE2_B7, 0x1a),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_TX_DCC_ANA_CTRL2, 0x0c),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_VCO_CTUNE_MEAS_CNT1_RATE1, 0x26),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_VCO_CTUNE_MEAS_CNT2_RATE1, 0x26),
+@@ -477,15 +477,15 @@
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_KVCO_CODE_OVRD_RATE2, 0x03),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_KVCO_IDEAL_FREQ_DIFF1_RATE1, 0x15),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_KVCO_IDEAL_FREQ_DIFF2_RATE1, 0x00),
+-	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_KVCO_IDEAL_FREQ_DIFF1_RATE2, 0x22),
++	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_KVCO_IDEAL_FREQ_DIFF1_RATE2, 0x19),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_KVCO_IDEAL_FREQ_DIFF2_RATE2, 0x00),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_KP_CODE_OVRD_RATE_2_3, 0x22),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_KP_CAL_UPPER_FREQ_DIFF_BND1_RATE1, 0xff),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_KP_CAL_UPPER_FREQ_DIFF_BND2_RATE1, 0x00),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_KP_CAL_UPPER_FREQ_DIFF_BND1_RATE2, 0xff),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_KP_CAL_UPPER_FREQ_DIFF_BND2_RATE2, 0x00),
+-	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_KP_CAL_LOWER_FREQ_DIFF_BND_RATE1, 0x07),
+-	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_KP_CAL_LOWER_FREQ_DIFF_BND_RATE2, 0x09),
++	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_KP_CAL_LOWER_FREQ_DIFF_BND_RATE1, 0x16),
++	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_KP_CAL_LOWER_FREQ_DIFF_BND_RATE2, 0x0a),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_RX_SUMMER_CAL_SPD_MODE_RATE_0123, 0x2f),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_RX_IVCM_CAL_CODE_OVERRIDE_RATE1, 0x00),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_RX_IVCM_CAL_CODE_OVERRIDE_RATE2, 0x00),
+@@ -504,17 +504,17 @@
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_FREQ_LOCK_DET_DLY_RATE2, 0x32),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_CP_CUR_FLL_RATE1, 0x07),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_CP_CUR_FLL_RATE2, 0x0a),
+-	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_CP_CUR_PLL_RATE1, 0x02),
+-	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_CP_CUR_PLL_RATE2, 0x04),
++	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_CP_CUR_PLL_RATE1, 0x05),
++	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_CP_CUR_PLL_RATE2, 0x05),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_LOOP_CCODE_RATE_01, 0x76),
+-	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_LOOP_CCODE_RATE_23, 0x67),
++	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_LOOP_CCODE_RATE_23, 0x55),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_LOOP_RCODE_FAST_RATE_0_1, 0x20),
+-	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_LOOP_RCODE_FAST_RATE_2_3, 0x02),
++	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_LOOP_RCODE_FAST_RATE_2_3, 0x00),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_LOOP_RCODE_FLL_RATE_0_1, 0x33),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_LOOP_RCODE_FLL_RATE_2_3, 0x43),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_LOOP_RCODE_PLL_RATE_0_1, 0x00),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_LOOP_RCODE_PLL_RATE_2_3, 0x51),
+-	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_FLL_DIV_RATIO_RATE_0123, 0xe5),
++	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_FLL_DIV_RATIO_RATE_0123, 0xd5),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_VCO_CAP_CODE_RATE_0123, 0xf5),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_VCO_TYPE_CONFIG, 0x1f),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_VCO_EN_LOWFREQ, 0x07),
+@@ -522,8 +522,8 @@
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_GM_CAL_EN, 0x1f),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_GM_CAL_RES_RATE0_1, 0x88),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_GM_CAL_RES_RATE2_3, 0x88),
+-	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_AUX_CLK_CTRL, 0x20),
+-	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_EOM_CTRL1, 0x10),
++	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_AUX_CLK_CTRL, 0x00),
++	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_EOM_CTRL1, 0x00),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_RX_EQU_ADAPTOR_CNTRL2, 0x0a),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_RX_EQU_ADAPTOR_CNTRL3, 0x0a),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_RX_EQU_ADAPTOR_CNTRL4, 0xaa),
+@@ -538,7 +538,7 @@
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_IQTUNE_CTRL, 0x00),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_IQTUNE_MAN_INDEX, 0x10),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_IQTUNE_DIV2_CTRL_RATE0123, 0x1C),
+-	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_VCO_CAP_CODE_OVRD_MUXES, 0x00),
++	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_CDR_VCO_CAP_CODE_OVRD_MUXES, 0x1c),
+ 	QMP_PHY_INIT_CFG(QSERDES_V8_LALB_DIG_BKUP_CTRL16, 0x37),
+ };
+ 
+@@ -4770,7 +4770,8 @@
+ 	int i;
+ 	int ret;
+ 
+-	qmp->resets = devm_kzalloc_objs(dev, *qmp->resets, cfg->num_resets);
++	qmp->resets = devm_kcalloc(dev, cfg->num_resets,
++				   sizeof(*qmp->resets), GFP_KERNEL);
+ 	if (!qmp->resets)
+ 		return -ENOMEM;
+ 
+@@ -4790,7 +4791,7 @@
+ 	int num = ARRAY_SIZE(qmp_combo_phy_clk_l);
+ 	int i;
+ 
+-	qmp->clks = devm_kzalloc_objs(dev, *qmp->clks, num);
++	qmp->clks = devm_kcalloc(dev, num, sizeof(*qmp->clks), GFP_KERNEL);
+ 	if (!qmp->clks)
+ 		return -ENOMEM;
+ 
+@@ -5506,7 +5507,7 @@
+ 	struct phy_provider *phy_provider;
+ 	int ret;
+ 
+-	qmp = devm_kzalloc_obj(dev, *qmp);
++	qmp = devm_kzalloc(dev, sizeof(*qmp), GFP_KERNEL);
+ 	if (!qmp)
+ 		return -ENOMEM;
+ 
+--- a/extmod/extmod-yoga-camss-unwind/camss-csid.c
++++ b/extmod/extmod-yoga-camss-unwind/camss-csid.c
+@@ -1154,7 +1154,8 @@
+ 	while (res->clock[csid->nclocks])
+ 		csid->nclocks++;
+ 
+-	csid->clock = devm_kzalloc_objs(dev, *csid->clock, csid->nclocks);
++	csid->clock = devm_kcalloc(dev, csid->nclocks, sizeof(*csid->clock),
++				    GFP_KERNEL);
+ 	if (!csid->clock)
+ 		return -ENOMEM;
+ 
+@@ -1176,8 +1177,10 @@
+ 			continue;
+ 		}
+ 
+-		clock->freq = devm_kzalloc_objs(dev, *clock->freq,
+-						clock->nfreqs);
++		clock->freq = devm_kcalloc(dev,
++					   clock->nfreqs,
++					   sizeof(*clock->freq),
++					   GFP_KERNEL);
+ 		if (!clock->freq)
+ 			return -ENOMEM;
+ 
+--- a/extmod/extmod-yoga-camss-unwind/camss-csiphy-3ph-1-0.c
++++ b/extmod/extmod-yoga-camss-unwind/camss-csiphy-3ph-1-0.c
+@@ -1208,7 +1208,7 @@
+ 	struct device *dev = csiphy->camss->dev;
+ 	struct csiphy_device_regs *regs;
+ 
+-	regs = devm_kmalloc_obj(dev, *regs);
++	regs = devm_kmalloc(dev, sizeof(*regs), GFP_KERNEL);
+ 	if (!regs)
+ 		return -ENOMEM;
+ 
+--- a/extmod/extmod-yoga-camss-unwind/camss-csiphy.c
++++ b/extmod/extmod-yoga-camss-unwind/camss-csiphy.c
+@@ -729,12 +729,16 @@
+ 	while (res->clock[csiphy->nclocks])
+ 		csiphy->nclocks++;
+ 
+-	csiphy->clock = devm_kzalloc_objs(dev, *csiphy->clock, csiphy->nclocks);
++	csiphy->clock = devm_kcalloc(dev,
++				     csiphy->nclocks, sizeof(*csiphy->clock),
++				     GFP_KERNEL);
+ 	if (!csiphy->clock)
+ 		return -ENOMEM;
+ 
+-	csiphy->rate_set = devm_kzalloc_objs(dev, *csiphy->rate_set,
+-					     csiphy->nclocks);
++	csiphy->rate_set = devm_kcalloc(dev,
++					csiphy->nclocks,
++					sizeof(*csiphy->rate_set),
++					GFP_KERNEL);
+ 	if (!csiphy->rate_set)
+ 		return -ENOMEM;
+ 
+@@ -756,8 +760,10 @@
+ 			continue;
+ 		}
+ 
+-		clock->freq = devm_kzalloc_objs(dev, *clock->freq,
+-						clock->nfreqs);
++		clock->freq = devm_kcalloc(dev,
++					   clock->nfreqs,
++					   sizeof(*clock->freq),
++					   GFP_KERNEL);
+ 		if (!clock->freq)
+ 			return -ENOMEM;
+ 
+--- a/extmod/extmod-yoga-camss-unwind/camss-ispif.c
++++ b/extmod/extmod-yoga-camss-unwind/camss-ispif.c
+@@ -1122,7 +1122,8 @@
+ 	else
+ 		return -EINVAL;
+ 
+-	ispif->line = devm_kzalloc_objs(dev, *ispif->line, ispif->line_num);
++	ispif->line = devm_kcalloc(dev, ispif->line_num,
++				   sizeof(*ispif->line), GFP_KERNEL);
+ 	if (!ispif->line)
+ 		return -ENOMEM;
+ 
+@@ -1188,7 +1189,9 @@
+ 	while (res->clock[ispif->nclocks])
+ 		ispif->nclocks++;
+ 
+-	ispif->clock = devm_kzalloc_objs(dev, *ispif->clock, ispif->nclocks);
++	ispif->clock = devm_kcalloc(dev,
++				    ispif->nclocks, sizeof(*ispif->clock),
++				    GFP_KERNEL);
+ 	if (!ispif->clock)
+ 		return -ENOMEM;
+ 
+@@ -1207,8 +1210,10 @@
+ 	while (res->clock_for_reset[ispif->nclocks_for_reset])
+ 		ispif->nclocks_for_reset++;
+ 
+-	ispif->clock_for_reset = devm_kzalloc_objs(dev, *ispif->clock_for_reset,
+-						   ispif->nclocks_for_reset);
++	ispif->clock_for_reset = devm_kcalloc(dev,
++					      ispif->nclocks_for_reset,
++					      sizeof(*ispif->clock_for_reset),
++					      GFP_KERNEL);
+ 	if (!ispif->clock_for_reset)
+ 		return -ENOMEM;
+ 
+--- a/extmod/extmod-yoga-camss-unwind/camss-tpg.c
++++ b/extmod/extmod-yoga-camss-unwind/camss-tpg.c
+@@ -372,7 +372,8 @@
+ 	if (!tpg->nclocks)
+ 		return 0;
+ 
+-	tpg->clock = devm_kzalloc_objs(dev, *tpg->clock, tpg->nclocks);
++	tpg->clock = devm_kcalloc(dev, tpg->nclocks,
++				  sizeof(*tpg->clock), GFP_KERNEL);
+ 	if (!tpg->clock)
+ 		return -ENOMEM;
+ 
+@@ -394,8 +395,8 @@
+ 			continue;
+ 		}
+ 
+-		clock->freq = devm_kzalloc_objs(dev, *clock->freq,
+-						clock->nfreqs);
++		clock->freq = devm_kcalloc(dev, clock->nfreqs,
++					   sizeof(*clock->freq), GFP_KERNEL);
+ 		if (!clock->freq)
+ 			return -ENOMEM;
+ 
+--- a/extmod/extmod-yoga-camss-unwind/camss-vfe.c
++++ b/extmod/extmod-yoga-camss-unwind/camss-vfe.c
+@@ -1863,7 +1863,8 @@
+ 	while (res->clock[vfe->nclocks])
+ 		vfe->nclocks++;
+ 
+-	vfe->clock = devm_kzalloc_objs(dev, *vfe->clock, vfe->nclocks);
++	vfe->clock = devm_kcalloc(dev, vfe->nclocks, sizeof(*vfe->clock),
++				  GFP_KERNEL);
+ 	if (!vfe->clock)
+ 		return -ENOMEM;
+ 
+@@ -1885,8 +1886,10 @@
+ 			continue;
+ 		}
+ 
+-		clock->freq = devm_kzalloc_objs(dev, *clock->freq,
+-						clock->nfreqs);
++		clock->freq = devm_kcalloc(dev,
++					   clock->nfreqs,
++					   sizeof(*clock->freq),
++					   GFP_KERNEL);
+ 		if (!clock->freq)
+ 			return -ENOMEM;
+ 
+--- a/extmod/extmod-yoga-camss-unwind/camss-video.c
++++ b/extmod/extmod-yoga-camss-unwind/camss-video.c
+@@ -249,11 +249,37 @@
+ 	return ret;
+ }
+ 
++/* Stop the started subdevices, excluding the one that failed to start. */
++static void video_stop_subdevices(struct camss_video *video,
++				 struct media_entity *stop)
++{
++	struct media_entity *entity = &video->vdev.entity;
++	struct v4l2_subdev *subdev;
++	struct media_pad *pad;
++	int ret;
++
++	while (entity != stop) {
++		pad = &entity->pads[0];
++		if (!(pad->flags & MEDIA_PAD_FL_SINK))
++			break;
++		pad = media_pad_remote_pad_first(pad);
++		if (!pad || !is_media_entity_v4l2_subdev(pad->entity))
++			break;
++		entity = pad->entity;
++		if (entity == stop)
++			break;
++		subdev = media_entity_to_v4l2_subdev(entity);
++		ret = v4l2_subdev_call(subdev, video, s_stream, 0);
++		if (ret && ret != -ENOIOCTLCMD)
++			dev_err(video->camss->dev, "Video pipeline stop failed: %d\n", ret);
++	}
++}
++
+ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
+ {
+ 	struct camss_video *video = vb2_get_drv_priv(q);
+ 	struct video_device *vdev = &video->vdev;
+-	struct media_entity *entity;
++	struct media_entity *entity = &vdev->entity;
+ 	struct media_pad *pad;
+ 	struct v4l2_subdev *subdev;
+ 	int ret;
+@@ -268,7 +294,6 @@
+ 	if (ret < 0)
+ 		goto error;
+ 
+-	entity = &vdev->entity;
+ 	while (1) {
+ 		pad = &entity->pads[0];
+ 		if (!(pad->flags & MEDIA_PAD_FL_SINK))
+@@ -289,6 +314,7 @@
+ 	return 0;
+ 
+ error:
++	video_stop_subdevices(video, entity);
+ 	video_device_pipeline_stop(vdev);
+ 
+ flush_buffers:
+@@ -300,35 +326,9 @@
+ static void video_stop_streaming(struct vb2_queue *q)
+ {
+ 	struct camss_video *video = vb2_get_drv_priv(q);
+-	struct video_device *vdev = &video->vdev;
+-	struct media_entity *entity;
+-	struct media_pad *pad;
+-	struct v4l2_subdev *subdev;
+-	int ret;
+-
+-	entity = &vdev->entity;
+-	while (1) {
+-		pad = &entity->pads[0];
+-		if (!(pad->flags & MEDIA_PAD_FL_SINK))
+-			break;
+-
+-		pad = media_pad_remote_pad_first(pad);
+-		if (!pad || !is_media_entity_v4l2_subdev(pad->entity))
+-			break;
+-
+-		entity = pad->entity;
+-		subdev = media_entity_to_v4l2_subdev(entity);
+-
+-		ret = v4l2_subdev_call(subdev, video, s_stream, 0);
+-
+-		if (ret) {
+-			dev_err(video->camss->dev, "Video pipeline stop failed: %d\n", ret);
+-			return;
+-		}
+-	}
+-
+-	video_device_pipeline_stop(vdev);
+-
++
++	video_stop_subdevices(video, NULL);
++	video_device_pipeline_stop(&video->vdev);
+ 	video->ops->flush_buffers(video, VB2_BUF_STATE_ERROR);
+ }
+ 
+--- a/extmod/extmod-yoga-camss-unwind/camss.c
++++ b/extmod/extmod-yoga-camss-unwind/camss.c
+@@ -4710,7 +4710,9 @@
+ 	lncfg->clk.pol = mipi_csi2->lane_polarities[0];
+ 	lncfg->num_data = mipi_csi2->num_data_lanes;
+ 
+-	lncfg->data = devm_kzalloc_objs(dev, *lncfg->data, lncfg->num_data);
++	lncfg->data = devm_kcalloc(dev,
++				   lncfg->num_data, sizeof(*lncfg->data),
++				   GFP_KERNEL);
+ 	if (!lncfg->data)
+ 		return -ENOMEM;
+ 
+@@ -5417,7 +5419,7 @@
+ 	struct camss *camss;
+ 	int ret;
+ 
+-	camss = devm_kzalloc_obj(dev, *camss);
++	camss = devm_kzalloc(dev, sizeof(*camss), GFP_KERNEL);
+ 	if (!camss)
+ 		return -ENOMEM;
+ 
+@@ -5427,19 +5429,20 @@
+ 	camss->dev = dev;
+ 	platform_set_drvdata(pdev, camss);
+ 
+-	camss->csiphy = devm_kzalloc_objs(dev, *camss->csiphy,
+-					  camss->res->csiphy_num);
++	camss->csiphy = devm_kcalloc(dev, camss->res->csiphy_num,
++				     sizeof(*camss->csiphy), GFP_KERNEL);
+ 	if (!camss->csiphy)
+ 		return -ENOMEM;
+ 
+ 	if (camss->res->tpg_num > 0) {
+-		camss->tpg = devm_kzalloc_objs(dev, *camss->tpg,
+-					       camss->res->tpg_num);
++		camss->tpg = devm_kcalloc(dev, camss->res->tpg_num,
++					  sizeof(*camss->tpg), GFP_KERNEL);
+ 		if (!camss->tpg)
+ 			return -ENOMEM;
+ 	}
+ 
+-	camss->csid = devm_kzalloc_objs(dev, *camss->csid, camss->res->csid_num);
++	camss->csid = devm_kcalloc(dev, camss->res->csid_num, sizeof(*camss->csid),
++				   GFP_KERNEL);
+ 	if (!camss->csid)
+ 		return -ENOMEM;
+ 
+@@ -5447,12 +5450,13 @@
+ 	    camss->res->version == CAMSS_8x39 ||
+ 	    camss->res->version == CAMSS_8x53 ||
+ 	    camss->res->version == CAMSS_8x96) {
+-		camss->ispif = devm_kzalloc_objs(dev, *camss->ispif, 1);
++		camss->ispif = devm_kcalloc(dev, 1, sizeof(*camss->ispif), GFP_KERNEL);
+ 		if (!camss->ispif)
+ 			return -ENOMEM;
+ 	}
+ 
+-	camss->vfe = devm_kzalloc_objs(dev, *camss->vfe, camss->res->vfe_num);
++	camss->vfe = devm_kcalloc(dev, camss->res->vfe_num,
++				  sizeof(*camss->vfe), GFP_KERNEL);
+ 	if (!camss->vfe)
+ 		return -ENOMEM;
+ 
+--- a/extmod/extmod-yoga-cci-resume-v2/i2c-qcom-cci.c
++++ b/extmod/extmod-yoga-cci-resume-v2/i2c-qcom-cci.c
+@@ -385,6 +385,9 @@
+ 		return -ETIMEDOUT;
+ 	}
+ 
++	/* Drain the reset ISR before it can complete a new master 1 transfer. */
++	synchronize_irq(cci->irq);
++
+ 	return cci_init(cci);
+ }
+ 
+@@ -401,8 +404,14 @@
+ 
+ 	if (!wait_for_completion_timeout(&cci->master[master].irq_complete,
+ 					 CCI_TIMEOUT)) {
+-		dev_err(cci->dev, "master %d queue %d timeout\n",
+-			master, queue);
++		dev_err(cci->dev,
++			"master %d queue %d timeout: irq=%#x cmd=%#x cur=%u exec=%u report=%#x\n",
++			master, queue,
++			readl(cci->base + CCI_IRQ_STATUS_0),
++			readl(cci->base + CCI_I2C_Mm_Qn_CUR_CMD(master, queue)),
++			readl(cci->base + CCI_I2C_Mm_Qn_CUR_WORD_CNT(master, queue)),
++			readl(cci->base + CCI_I2C_Mm_Qn_EXEC_WORD_CNT(master, queue)),
++			readl(cci->base + CCI_I2C_Mm_Qn_REPORT_STATUS(master, queue)));
+ 		cci_reset(cci);
+ 		return -ETIMEDOUT;
+ 	}
+@@ -651,7 +660,12 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	return cci_init(cci);
++	/* A powered-down target may leave the controller unable to start. */
++	ret = cci_reset(cci);
++	if (ret)
++		cci_disable_clocks(cci);
++
++	return ret;
+ }
+ 
+ static const struct dev_pm_ops qcom_cci_pm = {
+@@ -672,7 +686,7 @@
+ 	int ret, i;
+ 	u32 val;
+ 
+-	cci = devm_kzalloc_obj(dev, *cci);
++	cci = devm_kzalloc(dev, sizeof(*cci), GFP_KERNEL);
+ 	if (!cci)
+ 		return -ENOMEM;
+ 
+@@ -681,6 +695,10 @@
+ 	cci->data = device_get_match_data(dev);
+ 	if (!cci->data)
+ 		return -ENOENT;
++
++	/* Controller reset uses master 0 even when its bus is disabled. */
++	for (i = 0; i < cci->data->num_masters; i++)
++		init_completion(&cci->master[i].irq_complete);
+ 
+ 	for_each_available_child_of_node_scoped(dev->of_node, child) {
+ 		struct cci_master *master;
+@@ -721,7 +739,6 @@
+ 				master->mode = I2C_MODE_FAST_PLUS;
+ 		}
+ 
+-		init_completion(&master->irq_complete);
+ 	}
+ 
+ 	/* Memory */
+--- a/extmod/extmod-yoga-flash/leds-qcom-flash.c
++++ b/extmod/extmod-yoga-flash/leds-qcom-flash.c
+@@ -397,11 +397,13 @@
+ 	for (i = 0; i < led->chan_count; i++) {
+ 		chan_id = led->chan_id[i];
+ 
+-		timer = timeout_ms / FLASH_TIMER_STEP_MS;
+-		timer = clamp_t(u8, timer, 0, FLASH_TIMER_VAL_MASK);
+-
+-		if (timeout_ms)
++		timer = 0;
++		if (timeout_ms) {
++			/* Code 0 is 10 ms, code 127 is 1280 ms. */
++			timer = clamp_t(u32, timeout_ms / FLASH_TIMER_STEP_MS,
++					1, FLASH_TIMER_VAL_MASK + 1) - 1;
+ 			timer |= FLASH_TIMER_EN_BIT;
++		}
+ 
+ 		rc = regmap_fields_write(flash_data->r_fields[REG_CHAN_TIMER], chan_id, timer);
+ 		if (rc)
+@@ -845,7 +847,7 @@
+ 	int count, i, rc;
+ 	u32 val, reg_base;
+ 
+-	flash_data = devm_kzalloc_obj(dev, *flash_data);
++	flash_data = devm_kzalloc(dev, sizeof(*flash_data), GFP_KERNEL);
+ 	if (!flash_data)
+ 		return -ENOMEM;
+ 
+@@ -931,13 +933,13 @@
+ 		return -EINVAL;
+ 	}
+ 
+-	flash_data->v4l2_flash = devm_kzalloc_objs(dev, *flash_data->v4l2_flash,
+-						   count);
++	flash_data->v4l2_flash = devm_kcalloc(dev, count,
++			sizeof(*flash_data->v4l2_flash), GFP_KERNEL);
+ 	if (!flash_data->v4l2_flash)
+ 		return -ENOMEM;
+ 
+ 	device_for_each_child_node_scoped(dev, child) {
+-		led = devm_kzalloc_obj(dev, *led);
++		led = devm_kzalloc(dev, sizeof(*led), GFP_KERNEL);
+ 		if (!led) {
+ 			rc = -ENOMEM;
+ 			goto release;
+@@ -953,8 +955,8 @@
+ 
+ 	return regmap_field_write(flash_data->r_fields[REG_TORCH_CLAMP], flash_data->torch_clamp);
+ release:
+-	while (flash_data->v4l2_flash[flash_data->leds_count] && flash_data->leds_count)
+-		v4l2_flash_release(flash_data->v4l2_flash[flash_data->leds_count--]);
++	while (flash_data->leds_count)
++		v4l2_flash_release(flash_data->v4l2_flash[--flash_data->leds_count]);
+ 	return rc;
+ }
+ 
+@@ -962,10 +964,10 @@
+ {
+ 	struct qcom_flash_data *flash_data = platform_get_drvdata(pdev);
+ 
+-	while (flash_data->v4l2_flash[flash_data->leds_count] && flash_data->leds_count)
+-		v4l2_flash_release(flash_data->v4l2_flash[flash_data->leds_count--]);
+-
+-	mutex_destroy(&flash_data->lock);
++	while (flash_data->leds_count)
++		v4l2_flash_release(flash_data->v4l2_flash[--flash_data->leds_count]);
++
++	/* Managed LED unregister still needs the mutex to turn channels off. */
+ }
+ 
+ static const struct of_device_id qcom_flash_led_match_table[] = {

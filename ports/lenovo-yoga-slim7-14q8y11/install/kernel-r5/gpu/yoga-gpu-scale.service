@@ -1,0 +1,21 @@
+[Unit]
+Description=Yoga X2-45 - verificar frequencias e liberar ate 915 MHz sob demanda
+ConditionKernelCommandLine=yoga.gpu.scale=915
+ConditionKernelVersion=7.4.0-yoga-omarchy-r5
+Requires=yoga-gpu.service
+After=yoga-gpu.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+CPUAffinity=0 1 2
+Nice=5
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ReadWritePaths=/run
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/yoga-scale/scale.py --scale
+ExecStopPost=/usr/bin/python3 -I /usr/local/libexec/yoga-scale/scale.py --reset
+TimeoutStartSec=35
+TimeoutStopSec=5

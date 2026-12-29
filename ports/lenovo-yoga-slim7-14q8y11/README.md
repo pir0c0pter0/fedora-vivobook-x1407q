@@ -4,7 +4,21 @@ Porte do Fedora 45 aarch64 para o Lenovo Yoga Slim 7 14Q8Y11 (DMI 83QR), Snapdra
 
 Esta pasta é independente do projeto ASUS Vivobook X1407QA que ocupa o resto do repositório. Nada daqui se aplica ao ASUS, e os scripts e módulos `vivobook_*` não devem ser executados no Lenovo.
 
-**Estado em 18/11/2026.** No reboot pelo SSD, o GDM iniciou em **5,1 s** após o início do Linux. O GRUB espera **1 s**. A [ISO live experimental de 1,87 GiB](https://github.com/pir0c0pter0/fedora-vivobook-x1407q/releases/tag/yoga14q8y11-live-2026.11.18) chegou ao login via USB emulado no QEMU ARM64. O [guia da mídia](iso/LIVE.md) explica a gravação e os limites.
+## Estado em 29/12/2026
+
+O SSD inicia pelo `current` com **Linux 7.4 final**, versão local `7.4.0-yoga-omarchy-r5`. A recompilação limpa reproduziu a imagem e os 1.879 módulos instalados. A sessão Niri abriu na raiz principal. O módulo `nf_tables` foi carregado e o `firewalld` estava ativo.
+
+A **Adreno X2-45 trabalha de 310 a 915 MHz sob demanda**. Seis níveis passaram na verificação de renderização e frequência. Na primeira inicialização normal, a estimativa no nível superior foi de 911,66 MHz e o controle voltou a 310 MHz em repouso.
+
+- [Relatório R5](docs/R5.md) com medições, bateria, limitações e recuperação.
+- [Fontes e receita do kernel, perfis DTB e testes](install/kernel-r5/README.md).
+- [Histórico do hardware](docs/ESTADO-ATUAL.md) e [ponto de retomada](RETOMADA.md).
+
+A [ISO live experimental de 1,87 GiB](https://github.com/pir0c0pter0/fedora-vivobook-x1407q/releases/tag/yoga14q8y11-live-2026.11.18) continua na versão de 18/11. Chegou ao login por USB emulado no QEMU ARM64. O boot por pendrive físico continua pendente. Consulte o [guia da mídia](iso/LIVE.md).
+
+## Histórico dos testes de novembro
+
+As medições de transferência USB, áudio, câmera e tempos de login desta seção foram feitas antes do R5. Em 18/11 o GDM iniciou em 5,1 s desde o início do Linux e a espera do GRUB era de 1 s.
 
 A integração `gwnx2d1` passou no slot `try` e no boot normal pelo `current`,
 com vídeo, EC, RTC e USB automáticos.
@@ -49,15 +63,15 @@ medição com carta de cores. Após corrigir a recuperação de reabertura,
 dez aberturas rápidas de cada câmera passaram. No boot normal, PipeWire
 entregou 1.800 buffers de cada câmera, sequencialmente, sem reiniciar o WirePlumber.
 
-## O que funciona
+## Hardware e escopo dos testes
 
-Sobe sozinho no boot normal:
+As medições físicas de novembro permanecem como referência. O [relatório R5](docs/R5.md) separa os itens revalidados em dezembro.
 
 | Item | Observação |
 |---|---|
 | Boot por Device Tree, 6 núcleos | ACPI não é viável neste modelo (ver causas abaixo) |
 | Vídeo real 1920x1200 a 60 Hz e brilho | `msm`/eDP com o PHY corrigido; brilho pelo painel, 2047 níveis |
-| GNOME / Adreno X2-45 | Mesa 26.2.3 acelerado, OpenGL 4.6/GLES 3.2; limite conservador de 310 MHz |
+| Desktop / Adreno X2-45 | GNOME com Mesa 26.2.3, OpenGL 4.6/GLES 3.2 em novembro. Niri e escala de 310 a 915 MHz no R5 |
 | Teclado, touchpad, tela de toque | I2C-HID |
 | Wi-Fi e Bluetooth | WCN7850, `ath12k` |
 | NVMe | Raiz btrfs no SSD interno |
@@ -81,17 +95,17 @@ Reprodução e captura simultâneas passaram com o WirePlumber sem reinícios. F
 **GPU permanente validada em 17/11:** GNOME e aplicativos usam a Adreno
 X2-45. Testes de pixels EGL em sysmem/GMEM 1920×1200 e GMEM 3840×2160 passaram, assim
 como OpenGL via sessão do usuário. O reboot de 18/11 validou o teto de 310 MHz.
-[Detalhes e limite de frequência](install/mesa-x2-45/README.md).
+[Base Mesa de novembro](install/mesa-x2-45/README.md). No R5, o serviço adicional [yoga-gpu-scale](install/kernel-r5/gpu/yoga-gpu-scale.service) qualifica os níveis superiores.
 
 ## O que falta
 
 - **NPU:** 100 inferências por sessão passaram no HTP V81 com QAIRT2.48.40 e compatibilidade experimental de SoC. A reabertura falha também sem QNN (0x8000054f); ativação permanente bloqueada, CDSP desabilitado no boot normal. [Evidências e reprodutor](install/npu/README.md).
-- **GPU:** aceleração validada; faltam calibração do speed-bin 193, frequências acima de 310 MHz, Vulkan e teste do Niri. [Estado e receita](install/mesa-x2-45/README.md).
-- **Kernel novo:** o R4 (`install/kernel-r4/`, base v7.4-rc3) traz firewall, zram e sequenciador ALSA; nunca deu boot e ainda precisa do patch completo do vídeo.
+- **GPU** • Faltam Vulkan, carga prolongada e consumo em uso real. A qualificação curta passou nos seis níveis.
+- **R5** • Repetir testes de captura, áudio audível e transferências USB. Investigar os avisos iniciais e os seis dispositivos com `state_synced=0`.
 - **Câmeras:** perfil Windows completo, validação colorimétrica e iluminador contínuo nos aplicativos ainda pendentes. RGB/IR usam a mesma rota na libcamera atual, sem captura simultânea ou sincronização de exposição demonstradas. A chave física gera eventos; bloqueio nos aplicativos não foi validado.
 - **Suspensão:** mascarada; não testada.
 - **Gen2 na direita:** ainda apresenta resets/erros; mantida em Gen1 estável. USB4, saída de vídeo USB-C e fone externo seguem pendentes.
-- **Firewall:** o kernel em uso não tem `nf_tables`.
+- **Energia** • Identificar o LED de brilho fraco após desligar e medir um intervalo mais longo sem alimentação externa. O teste de 97 s inclui a partida.
 
 ## Causas-raiz encontradas
 
@@ -107,7 +121,7 @@ como OpenGL via sessão do usuário. O reboot de 18/11 validou o teto de 310 MHz
 |---|---|
 | [`docs/ESTADO-ATUAL.md`](docs/ESTADO-ATUAL.md) | Estado completo, mecanismo de cada item, armadilhas e próximos passos. Comece pela seção "COMECE AQUI" |
 | [`docs/ROTEIRO-TESTE-GWNX2.md`](docs/ROTEIRO-TESTE-GWNX2.md) | Roteiro do boot de teste combinado de 16/11 |
-| `dts/` | Bases Device Tree; DT atual `install/audio/yoga-audio-mic-test.dts` inclui câmeras e microfones; reserva `gwnb1` |
+| `dts/` | Bases Device Tree. O R5 parte de `install/audio/yoga-audio-mic-test.dts` e aplica a correção da tampa e os perfis da GPU |
 | `dts/fragments/` | Um fragmento por subsistema (som, USB, EC, RTC, tampa, térmica, câmera, toque, Bluetooth) |
 | `patches/` | Correção do PHY eDP para a árvore do kernel |
 | `install/install-yoga.sh` | Instalador usado no SSD interno (apaga o disco de destino) |
@@ -115,6 +129,7 @@ como OpenGL via sessão do usuário. O reboot de 18/11 validou o teto de 310 MHz
 | [`install/usb/`](install/usb/) | USB com a placa Wi-Fi ativa, por regra udev; sem associação nem espera de rede |
 | `install/audio/` | Subida da cadeia de som e ajuste do mixer |
 | `install/ec-rtc/`, `install/power/`, `install/camera/` | Teclas de função e relógio, tampa e térmica, câmera |
+| [install/kernel-r5/](install/kernel-r5/README.md) | Linux 7.4 final, módulos externos, DTBs, serviço de GPU e coleta de energia |
 | `install/kernel-r2/`, `kernel-r3/`, `kernel-r4/` | Configuração, patches e scripts dos kernels candidatos |
 | `install/mesa-x2-45/` | Patch e build do Mesa para a Adreno X2-45 |
 | `install/npu/` | Inferência HTP V81 comprovada e reprodutor da falha de reabertura |
@@ -126,14 +141,16 @@ como OpenGL via sessão do usuário. O reboot de 18/11 validou o teto de 310 MHz
 
 A pasta `local/` não é versionada: guarda a árvore e os builds do kernel, firmware e ACPI coletados do aparelho, os DTBs compilados e os registros dos testes físicos. Binários (`*.dtb`, `*.ko`) também ficam fora; compile a partir das fontes.
 
-## Base de kernel
+## Duas origens no R5
 
-Qualcomm `for-next`, commit `6a876df4686788cd39128b62d7fcbff62f39278f`, release `7.4.0-rc1-yoga-kalambo+`. O `kalambo.dtsi` existe nessa árvore; não há DTS upstream para este notebook. O `glymur-lenovo-yoga-slim7x.dts` (variante X2 Elite do mesmo chassi) serve de referência, mas não pode ser usado diretamente.
+A imagem e os módulos usam Linux 7.4 final com [adaptações locais](install/kernel-r5/README.md). O DTB parte dos arquivos de placa do porte e dos includes Qualcomm de novembro. A receita verifica a base pelo hash antes de alterar os nós da tampa e da GPU.
 
-Os DTBs são compilados fora do kbuild, com `cpp` e o `dtc` da árvore do kernel; a receita está em `docs/ESTADO-ATUAL.md`.
+A base original do RC1 foi Qualcomm `for-next`, commit `6a876df4686788cd39128b62d7fcbff62f39278f`, release `7.4.0-rc1-yoga-kalambo+`. O `kalambo.dtsi` existe nessa árvore; não há DTS upstream para este notebook. O `glymur-lenovo-yoga-slim7x.dts` (variante X2 Elite do mesmo chassi) serve de referência, mas não pode ser usado diretamente.
+
+Os DTBs são compilados fora do kbuild, com `cpp` e o `dtc` da árvore do kernel; a receita atual está em [install/kernel-r5](install/kernel-r5/README.md).
 
 ## Avisos
 
-- Tudo aqui foi validado em **um** aparelho. Os Device Trees dirigem reguladores e GPIOs; usar em outro modelo pode danificar o hardware.
+- Os testes locais cobrem **um** aparelho. As pendências estão no relatório de cada etapa. Os Device Trees dirigem reguladores e GPIOs; usar em outro modelo pode danificar o hardware.
 - `install/install-yoga.sh` apaga o disco de destino.
 - Firmware do ADSP, da GPU e do Bluetooth vem do Windows original ou do `linux-firmware` e não é distribuído neste repositório.

@@ -1,0 +1,314 @@
+Yoga Slim 7 14Q8Y11, Kalambo: suspend audio streams and re-enumerate SoundWire.
+
+Adapted from Omarchy omacom/omarchy-pkgs b0967542d8f7d45110a8e6ea523ca3ade5209a59
+2438 and 3113 by David Heinemeier Hansson, 3135-3137 by Stuart Foy.
+Includes the Yoga q6apm-query-after-probe patch adapted to Linux v7.4.
+No multi-master pair is described by this board DT. Omit 3113 peer
+handling, which requires 3033. Preserve the v7.4 machine driver layout.
+
+diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
+index a4cb628..63dc64d 100644
+--- a/drivers/soundwire/qcom.c
++++ b/drivers/soundwire/qcom.c
+@@ -723,7 +723,13 @@ static int qcom_swrm_enumerate(struct sdw_bus *bus)
+ 
+ 		sdw_extract_slave_id(bus, addr, &id);
+ 		found = false;
+-		ctrl->clock_stop_not_supported = false;
++		/*
++		 * Peripherals on v3.1.0 controllers (Glymur) often come back
++		 * from a clock stop unattached, or attached but returning
++		 * garbage for every register read. Reset the controller and
++		 * re-enumerate on runtime resume instead, as at probe.
++		 */
++		ctrl->clock_stop_not_supported = ctrl->version >= SWRM_VERSION_3_1_0;
+ 		/* Now compare with entries */
+ 		list_for_each_entry_safe(slave, _s, &bus->slaves, node) {
+ 			if (sdw_compare_devid(slave, id) == 0) {
+@@ -1805,6 +1811,8 @@ static int __maybe_unused swrm_runtime_resume(struct device *dev)
+ 
+ 	if (ctrl->clock_stop_not_supported) {
+ 		reinit_completion(&ctrl->enumeration);
++		memset(ctrl->page1_cache, 0xff, sizeof(ctrl->page1_cache));
++		memset(ctrl->page2_cache, 0xff, sizeof(ctrl->page2_cache));
+ 		ctrl->reg_write(ctrl, SWRM_COMP_SW_RESET, 0x01);
+ 		usleep_range(100, 105);
+ 
+@@ -1902,6 +1910,7 @@ static int __maybe_unused swrm_runtime_suspend(struct device *dev)
+ }
+ 
+ static const struct dev_pm_ops swrm_dev_pm_ops = {
++	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
+ 	SET_RUNTIME_PM_OPS(swrm_runtime_suspend, swrm_runtime_resume, NULL)
+ };
+ 
+diff --git a/sound/soc/qcom/qdsp6/q6apm-dai.c b/sound/soc/qcom/qdsp6/q6apm-dai.c
+index 3dcbaa6..7c797a7 100644
+--- a/sound/soc/qcom/qdsp6/q6apm-dai.c
++++ b/sound/soc/qcom/qdsp6/q6apm-dai.c
+@@ -199,9 +199,8 @@ static void q6apm_dai_reserved_mem_release(void *data)
+ static const struct snd_pcm_hardware q6apm_dai_hardware_capture = {
+ 	.info =                 (SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_BLOCK_TRANSFER |
+ 				 SNDRV_PCM_INFO_MMAP_VALID | SNDRV_PCM_INFO_INTERLEAVED |
+-				 SNDRV_PCM_INFO_PAUSE | SNDRV_PCM_INFO_RESUME |
+-				 SNDRV_PCM_INFO_NO_REWINDS | SNDRV_PCM_INFO_SYNC_APPLPTR |
+-				 SNDRV_PCM_INFO_BATCH),
++				 SNDRV_PCM_INFO_PAUSE | SNDRV_PCM_INFO_NO_REWINDS |
++				 SNDRV_PCM_INFO_SYNC_APPLPTR | SNDRV_PCM_INFO_BATCH),
+ 	.formats =              (SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE),
+ 	.rates =                SNDRV_PCM_RATE_8000_48000,
+ 	.rate_min =             8000,
+@@ -219,9 +218,8 @@ static const struct snd_pcm_hardware q6apm_dai_hardware_capture = {
+ static const struct snd_pcm_hardware q6apm_dai_hardware_playback = {
+ 	.info =                 (SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_BLOCK_TRANSFER |
+ 				 SNDRV_PCM_INFO_MMAP_VALID | SNDRV_PCM_INFO_INTERLEAVED |
+-				 SNDRV_PCM_INFO_PAUSE | SNDRV_PCM_INFO_RESUME |
+-				 SNDRV_PCM_INFO_NO_REWINDS | SNDRV_PCM_INFO_SYNC_APPLPTR |
+-				 SNDRV_PCM_INFO_BATCH),
++				 SNDRV_PCM_INFO_PAUSE | SNDRV_PCM_INFO_NO_REWINDS |
++				 SNDRV_PCM_INFO_SYNC_APPLPTR | SNDRV_PCM_INFO_BATCH),
+ 	.formats =              (SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE),
+ 	.rates =                SNDRV_PCM_RATE_8000_192000,
+ 	.rate_min =             8000,
+@@ -352,6 +350,8 @@ static int q6apm_dai_prepare(struct snd_soc_component *component,
+ 	}
+ 
+ 	prtd->last_pos_index = 0;
++	/* ALSA sets appl_ptr to 0 after a successful prepare */
++	prtd->queue_ptr = 0;
+ 	prtd->pcm_count = snd_pcm_lib_period_bytes(substream);
+ 	if (q6apm_is_graph_in_push_pull_mode(prtd->graph)) {
+ 		if (prtd->pcm_size != prtd->push_pull_size) {
+@@ -429,6 +429,10 @@ static int q6apm_dai_ack(struct snd_soc_component *component, struct snd_pcm_sub
+ 	if (q6apm_is_graph_in_push_pull_mode(prtd->graph))
+ 		return 0;
+ 
++	/* queue_ptr is only valid after prepare */
++	if (prtd->state != Q6APM_STREAM_RUNNING)
++		return 0;
++
+ 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+ 		avail_periods = (runtime->control->appl_ptr - prtd->queue_ptr)/runtime->period_size;
+ 		for (i = 0; i < avail_periods; i++) {
+@@ -457,12 +461,12 @@ static int q6apm_dai_trigger(struct snd_soc_component *component,
+ 	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+ 		break;
+ 	case SNDRV_PCM_TRIGGER_STOP:
++	case SNDRV_PCM_TRIGGER_SUSPEND:
+ 		/* TODO support be handled via SoftPause Module */
+ 		prtd->state = Q6APM_STREAM_STOPPED;
+ 		prtd->queue_ptr = 0;
+ 		prtd->last_pos_index = 0;
+ 		break;
+-	case SNDRV_PCM_TRIGGER_SUSPEND:
+ 	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
+ 		break;
+ 	default:
+diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
+index 4cb597d..312162e 100644
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -839,6 +839,48 @@ int q6apm_graph_stop(struct q6apm_graph *graph)
+ }
+ EXPORT_SYMBOL_GPL(q6apm_graph_stop);
+ 
++/**
++ * q6apm_stop_graphs() - Stop every graph that is running on the DSP
++ *
++ * For sound cards that suspend their streams over system sleep. A graph that
++ * runs keeps the DSP awake, also when no stream feeds it any more. The graphs
++ * stay open; the next prepare and trigger of a stream start them again.
++ *
++ * The caller must make sure that no stream is opened, prepared, triggered or
++ * closed meanwhile.
++ */
++void q6apm_stop_graphs(void)
++{
++	struct audioreach_graph *ar_graph;
++	struct q6apm *apm = g_apm;
++	int ret, id = 0;
++
++	if (!apm)
++		return;
++
++	for (;; id++) {
++		/* The command below takes the lock itself */
++		mutex_lock(&apm->lock);
++		ar_graph = idr_get_next(&apm->graph_idr, &id);
++		mutex_unlock(&apm->lock);
++		if (!ar_graph)
++			break;
++
++		if (ar_graph->start_count == 0)
++			continue;
++
++		ret = audioreach_graph_mgmt_cmd(ar_graph, APM_CMD_GRAPH_STOP);
++		if (ret) {
++			/* It counts as running, so that the next suspend tries again */
++			dev_err(apm->dev, "Failed to stop graph %d: %d\n", ar_graph->id, ret);
++			continue;
++		}
++
++		ar_graph->start_count = 0;
++	}
++}
++EXPORT_SYMBOL_GPL(q6apm_stop_graphs);
++
+ int q6apm_graph_flush(struct q6apm_graph *graph)
+ {
+ 	return audioreach_graph_mgmt_cmd(graph->ar_graph, APM_CMD_GRAPH_FLUSH);
+@@ -906,7 +948,7 @@ static int apm_probe(gpr_device_t *gdev)
+ 	dev_set_drvdata(dev, apm);
+ 	g_apm = apm;
+ 
+-	q6apm_get_apm_state(apm);
++	/* q6prm checks ADSP readiness once APR has installed our callback. */
+ 
+ 	ret = snd_soc_register_component(dev, &q6apm_audio_component, NULL, 0);
+ 	if (ret < 0) {
+diff --git a/sound/soc/qcom/qdsp6/q6apm.h b/sound/soc/qcom/qdsp6/q6apm.h
+index 9092359..41bb80d 100644
+--- a/sound/soc/qcom/qdsp6/q6apm.h
++++ b/sound/soc/qcom/qdsp6/q6apm.h
+@@ -119,6 +119,7 @@ int q6apm_graph_close(struct q6apm_graph *graph);
+ int q6apm_graph_prepare(struct q6apm_graph *graph);
+ int q6apm_graph_start(struct q6apm_graph *graph);
+ int q6apm_graph_stop(struct q6apm_graph *graph);
++void q6apm_stop_graphs(void);
+ int q6apm_graph_flush(struct q6apm_graph *graph);
+ 
+ /* Media Format */
+diff --git a/sound/soc/qcom/x1e80100.c b/sound/soc/qcom/x1e80100.c
+index c927672..73aa8f9 100644
+--- a/sound/soc/qcom/x1e80100.c
++++ b/sound/soc/qcom/x1e80100.c
+@@ -12,6 +12,7 @@
+ 
+ #include "common.h"
+ #include "qdsp6/q6afe.h"
++#include "qdsp6/q6apm.h"
+ #include "qdsp6/q6dsp-common.h"
+ #include "sdw.h"
+ 
+@@ -181,6 +182,88 @@ static const struct snd_soc_ops x1e80100_be_ops = {
+ 	.prepare = x1e80100_snd_prepare,
+ };
+ 
++/*
++ * Take every open stream down, whatever its state, in the order of a normal
++ * close: mute, DAPM paths, SoundWire ports, DSP graphs. The amplifiers must
++ * never be on without an active SoundWire stream.
++ *
++ * Stopping the DAPM stream also keeps the paths off on resume. They, and the
++ * SoundWire ports whose setup the bus can lose in sleep, come back when the
++ * application prepares its stream again. Reset the DPCM state for that, as it
++ * decides whether a back end is prepared.
++ *
++ * User space is frozen and the front ends are suspended, so nothing else
++ * changes the streams now.
++ */
++static int x1e80100_snd_suspend_pre(struct snd_soc_card *card)
++{
++	struct snd_pcm_substream *substream;
++	struct snd_soc_dpcm_runtime *dpcm;
++	struct snd_soc_pcm_runtime *rtd;
++	struct snd_soc_dai *codec_dai;
++	int stream, i;
++
++	for_each_card_rtds(card, rtd) {
++		if (!rtd->pcm)
++			continue;
++
++		for_each_pcm_streams(stream) {
++			substream = snd_soc_dpcm_get_substream(rtd, stream);
++			if (!substream || !substream->runtime)
++				continue;
++
++			/* The trigger only mutes the amplifiers, not other codecs */
++			for_each_rtd_codec_dais(rtd, i, codec_dai)
++				snd_soc_dai_digital_mute(codec_dai, 1, stream);
++
++			snd_soc_dapm_stream_stop(rtd, stream);
++		}
++	}
++
++	for_each_card_rtds(card, rtd) {
++		if (!rtd->pcm)
++			continue;
++
++		for_each_pcm_streams(stream) {
++			substream = snd_soc_dpcm_get_substream(rtd, stream);
++			if (!substream || !substream->runtime)
++				continue;
++
++			/*
++			 * The fault recovery of an amplifier can switch it on
++			 * again until its DAPM widget is off, so mute it twice.
++			 */
++			for_each_rtd_codec_dais(rtd, i, codec_dai)
++				snd_soc_dai_digital_mute(codec_dai, 1, stream);
++
++			if (rtd->dai_link->no_pcm)
++				x1e80100_snd_hw_free(substream);
++
++			dpcm = &rtd->dpcm[stream];
++			dpcm->be_start = 0;
++			dpcm->be_pause = 0;
++			dpcm->fe_pause = false;
++
++			switch (dpcm->state) {
++			case SND_SOC_DPCM_STATE_PREPARE:
++			case SND_SOC_DPCM_STATE_START:
++			case SND_SOC_DPCM_STATE_STOP:
++			case SND_SOC_DPCM_STATE_PAUSED:
++			case SND_SOC_DPCM_STATE_SUSPEND:
++				dpcm->state = SND_SOC_DPCM_STATE_HW_PARAMS;
++				break;
++			default:
++				break;
++			}
++		}
++	}
++
++	/* A graph that did not stop costs power, but is no reason not to sleep */
++	q6apm_stop_graphs();
++
++	return 0;
++}
++
+ static void x1e80100_add_be_ops(struct snd_soc_card *card)
+ {
+ 	struct snd_soc_dai_link *link;
+@@ -192,6 +275,16 @@ static void x1e80100_add_be_ops(struct snd_soc_card *card)
+ 			link->exit = x1e80100_snd_exit;
+ 			link->be_hw_params_fixup = x1e80100_be_hw_params_fixup;
+ 			link->ops = &x1e80100_be_ops;
++		} else {
++			/*
++			 * Suspend the front ends, their triggers reach the
++			 * back ends. The back ends keep ignore_suspend, or the
++			 * core would unmute the amplifiers on resume, before
++			 * their stream runs.
++			 */
++			link->ignore_suspend = 0;
++			/* Power down at once in x1e80100_snd_suspend_pre() */
++			link->ignore_pmdown_time = 1;
+ 		}
+ 	}
+ }
+@@ -221,6 +314,7 @@ static int x1e80100_platform_probe(struct platform_device *pdev)
+ 		return ret;
+ 
+ 	card->driver_name = of_device_get_match_data(dev);
++	card->suspend_pre = x1e80100_snd_suspend_pre;
+ 	x1e80100_add_be_ops(card);
+ 
+ 	return devm_snd_soc_register_card(dev, card);
+@@ -238,6 +332,7 @@ static struct platform_driver snd_x1e80100_driver = {
+ 	.driver = {
+ 		.name = "snd-x1e80100",
+ 		.of_match_table = snd_x1e80100_dt_match,
++		.pm = &snd_soc_pm_ops,
+ 	},
+ };
+ module_platform_driver(snd_x1e80100_driver);

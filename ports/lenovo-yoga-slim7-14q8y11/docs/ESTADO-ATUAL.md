@@ -1,8 +1,15 @@
 # Contexto limpo — Lenovo Yoga Slim 7 14Q8Y11 / Snapdragon X2 Plus
 
-Atualizado em **18/11/2026** com o boot mais rápido no SSD e a publicação da ISO live.
+Atualizado em **29/12/2026**. Consulte o [relatório do R5](R5.md) e a [receita de compilação](../install/kernel-r5/README.md). Os blocos datados abaixo registram o estado de cada etapa.
 
-## COMECE AQUI — 18/11/2026
+## COMECE AQUI — 29/12/2026
+
+- **Instalação no SSD.** Fedora 45 com Linux 7.4 final, `7.4.0-yoga-omarchy-r5`, no `current` da raiz principal. Imagem e 1.879 módulos conferidos após recompilação limpa. Niri em uso, `nf_tables` carregado e firewalld ativo. A ISO de 18/11 continua no RC1.
+- **GPU.** O mapeamento do identificador 193 e o DTB de seis níveis permitem 310 a 915 MHz sob demanda. O serviço `yoga-gpu-scale` verifica pixel, frequência e temperatura a cada boot. O primeiro boot normal chegou a 911,66 MHz medidos e voltou a 310 MHz em repouso.
+- **Desligamento.** Dois ciclos chegaram ao marco final com a tampa ainda aberta, sem entrada em suspensão. Uma luz permaneceu fraca sem cabo. O ciclo de 97 s gastou 0,06 Wh incluindo o boot seguinte. Falta medir um intervalo maior. A suspensão continua mascarada.
+- **Limites.** As 48 verificações do último boot passaram. Persistem avisos iniciais de drivers e seis dispositivos com `state_synced=0`. As medições completas de USB, captura de câmera e áudio são de novembro. NPU desativada no boot padrão.
+
+## Validações de 18/11/2026
 
 - **SSD, slot `current`.** GDM ativo em **5,076 s** desde o início do Linux, em reboot. O GRUB espera **1 s** e oferece a entrada `Fedora Yoga - boot anterior`. A medição exclui firmware e GRUB. O Wi-Fi associou em 21,2 s.
 - **Sequência do boot.** O eDP entra em 30 bpp no primeiro modeset. O GDM aguarda vídeo, USB3 e GPU, com teto de 310 MHz verificado. Câmera e áudio terminam em paralelo com o login. A inicialização do áudio terminou em 10,4 s desde o início do Linux, com PA6/DV66 e sem o timeout inicial do DSP. O login por senha abriu o cofre e o GitHub CLI reutilizou a credencial. [Plano e medições](superpowers/plans/2026-11-18-boot-yoga.md)

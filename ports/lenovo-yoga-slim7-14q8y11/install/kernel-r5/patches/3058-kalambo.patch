@@ -1,0 +1,17 @@
+From: Bill Burton <bburton@users.noreply.github.com>
+Subject: [PATCH] drm/msm/a8xx: Add speed-bin 193 for Kalambo X2P-42-100
+
+Adapted from Omarchy 3058 for a8xx_catalog.c after the preemption fix.
+The 17712 KiB context selects Mahua, not the similar Glymur table.
+---
+--- a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
++++ b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
+@@ -1659,7 +1659,8 @@
+ 		.preempt_record_size = 17712 * SZ_1K,
+ 		.speedbins = ADRENO_SPEEDBINS(
+ 			{ 0,   0 },
+ 			{ 388, 1 },
+ 			{ 357, 2 },
+ 			{ 284, 3 },
++			{ 193, 4 },
+ 		),

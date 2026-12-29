@@ -1,13 +1,14 @@
 # Retomada — Yoga Slim 7 14Q8Y11 / X2 Plus
 
-Atualizado em **18/11/2026**. O estado do hardware e as medições ficam na
-seção “COMECE AQUI” do [estado atual](docs/ESTADO-ATUAL.md).
+Atualizado em **29/12/2026**. Comece pelo [R5 instalado no SSD](docs/R5.md), pelo [estado atual](docs/ESTADO-ATUAL.md) e pelos [fontes do kernel e da GPU](install/kernel-r5/README.md).
 
-O Yoga iniciou pelo slot `current` e chegou ao GDM em **5,1 s** desde o
-início do Linux, com GRUB em **1 s**. Use `Fedora Yoga - boot anterior`
-no GRUB para recuperar a instalação anterior à otimização. A ISO live
-de **1,87 GiB** chegou ao login em QEMU ARM64 via USB emulado. O boot em
-pendrive físico no Yoga segue pendente. [Guia da ISO](iso/LIVE.md)
+## Próxima verificação
+
+1. A instalação normal usa `7.4.0-yoga-omarchy-r5` na entrada `current`. O R5 passou pelo `try` antes da promoção. A entrada `good`, o conjunto `pre-r5` e o snapshot anterior ficaram preservados. A ISO [live de 18/11](iso/LIVE.md) permanece no RC1.
+2. Verificar o LED fraco após desligar e repetir o ciclo com intervalo maior na bateria. O teste curto de 97 s inclui a partida. Confirmar a posição da tampa e do indicador. O desligamento com tampa já fechada ainda não foi observado nos dois registros do R5.
+3. Revisar a escala da GPU em `/run/yoga-gpu-scale.json` antes de reiniciar. O governador automático foi validado de 310 a 915 MHz. Ainda faltam Vulkan e ensaio prolongado.
+4. Repetir áudio audível, captura, reabertura RGB/IR e transferências USB nas duas orientações. Investigar a retomada em ensaio separado. As sugestões da [issue 14](https://github.com/pir0c0pter0/fedora-vivobook-x1407q/issues/14) vieram de outra instalação.
+5. Preservar os dados de firmware, logs, perfis de cor e capturas em `local/` fora do Git. Os testes desta revisão usaram CPUs 0–2 com até três tarefas, sem atualização de BIOS ou firmware.
 
 ## Pendências dos ensaios de NPU de 17/11
 
@@ -23,13 +24,13 @@ pendrive físico no Yoga segue pendente. [Guia da ISO](iso/LIVE.md)
   [matriz de ensaios](install/npu/README.md). Não repetir as variantes
   rejeitadas nem retirar `dma-coherent`: houve erros de memória no kernel.
   Validar reaberturas, usuário comum e novo boot antes de promover.
-- **Base preservada:** USB3 à direita em 5 Gbit/s e à esquerda em 10 Gbit/s;
+- **Base de novembro:** USB3 à direita em 5 Gbit/s e à esquerda em 10 Gbit/s;
   câmeras RGB/IR; alto-falantes e microfones; Adreno X2-45 limitada a
   310 MHz. Gen2 na direita, USB4/DP alt-mode e suspensão seguem pendentes.
 - **Evidências:** `local/physical-2026-11-17/npu-inference/`, incluindo
   `current-restored.txt`. Backup remoto: `/root/npu-20261117/`.
   Os 26 testes locais do startup passaram novamente.
-- **Atualização pendente:** instalar `libatomic` invalidou a transação
+- **Registro de novembro:** instalar `libatomic` invalidou a transação
   offline do DNF; será necessário reagendá-la no aplicativo de atualizações.
 
 As etapas anteriores estão em [WORKFLOW.md](WORKFLOW.md). Não retomar

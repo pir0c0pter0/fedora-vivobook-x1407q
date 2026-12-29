@@ -1,0 +1,24 @@
+#!/bin/bash
+# Inside the build container. The temporary release banner is blank in the
+# original Kbuild, while the internal cpio and final link use separate times.
+set -euo pipefail
+grep -E '^Cpus_allowed_list:[[:space:]]+0-2$' /proc/self/status
+export LDFLAGS_vmlinux='--threads=3'
+kernel_make() {
+  nice -n 8 make ARCH=arm64 LLVM=1 O=/out -j3 \
+    'KBUILD_BUILD_VERSION=$(if $(filter include/generated/utsversion.h,$@),1)' \
+    'KBUILD_BUILD_TIMESTAMP=$(if $(filter usr/initramfs_data.cpio,$@),Tue Dec 29 18:35:33 UTC 2026,$(if $(filter include/generated/utsversion.h,$@),Tue Dec 29 18:50:12 UTC 2026))' "$@"
+}
+kernel_make olddefconfig
+test "$(kernel_make -s kernelversion)" = 7.4.0
+if [[ ${1:-} == partial ]]; then
+    kernel_make init/version.o usr/initramfs_data.o
+    exit
+fi
+kernel_make Image modules
+test "$(cat /out/include/config/kernel.release)" = 7.4.0-yoga-omarchy-r5
+kernel_make INSTALL_MOD_PATH=/out/stage INSTALL_MOD_STRIP=1 DEPMOD=true modules_install
+for mod in /src/yoga/extmod/*; do
+    kernel_make M="$mod" modules
+    kernel_make M="$mod" INSTALL_MOD_PATH=/out/stage INSTALL_MOD_STRIP=1 DEPMOD=true modules_install
+done

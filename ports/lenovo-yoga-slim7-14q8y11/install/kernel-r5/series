@@ -1,0 +1,5 @@
+patches/msm-edp-bpp-after-dpcd.patch
+patches/0001-qcom-pd-mapper-add-kalambo.patch
+patches/0002-pci-pwrctrl-pwrseq-visible.patch
+patches/3058-kalambo.patch
+patches/series-final.patch

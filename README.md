@@ -26,30 +26,31 @@ installation tools, and validation records.
 
 ## Choose your notebook
 
-Overview updated on **November 17, 2026**. Each port has its own validation
+Yoga update • **December 29, 2026**. Each port has its own validation
 history and limitations.
 
 | Notebook | Platform | Fedora / kernel | Status and guide |
 |---|---|---|---|
 | **ASUS VivoBook 14 X1407QA** | Snapdragon X, X1-26-100 | Fedora 44; published ISO: Linux 7.2; installed-system validation: Linux 7.3-rc6 | [ISO and installation](#asus-vivobook-14-x1407qa--download-the-iso). Hardware support validated on October 7; the test unit is now non-booting and under [EDL recovery investigation](docs/research/2026-11-03-edl-9008-recovery.md). |
-| **Lenovo Yoga Slim 7 14Q8Y11 (83QR)** | Snapdragon X2 Plus, X2P-42-100 / Kalambo | Fedora 45; Linux 7.4.0-rc1-yoga-kalambo+ | [Port guide][yoga-guide] and [experimental live ISO][yoga-live]. The installed system boots from NVMe into accelerated GNOME. |
+| **Lenovo Yoga Slim 7 14Q8Y11 (83QR)** | Snapdragon X2 Plus, X2P-42-100 / Kalambo | Fedora 45 / Linux 7.4 final (R5) | [Installed system][yoga-guide] · [R5 results][yoga-r5] · [November live ISO][yoga-live]. |
 
 ## What we have achieved on each notebook
 
 ASUS results below were validated on **October 7, 2026**, before the unit
 stopped booting and entered the EDL recovery investigation. Yoga results
-reflect the working installation on **November 17, 2026**.
+cover the November hardware tests and the **December 29, 2026** R5 checks.
+See the [R5 test report][yoga-r5] for the scope of each run.
 
 | Area | ASUS VivoBook 14 X1407QA | Lenovo Yoga Slim 7 14Q8Y11 |
 |---|---|---|
-| Fedora desktop | Fedora 44 booting from NVMe with the custom Linux 7.3-rc6 kernel | Fedora 45 booting automatically from NVMe into GNOME with Linux 7.4-rc1 |
-| Graphics | GPU acceleration and Vulkan validated | Adreno X2-45 acceleration, OpenGL 4.6 / GLES 3.2; capped at 310 MHz pending calibration |
+| Fedora desktop | Fedora 44 booting from NVMe with the custom Linux 7.3-rc6 kernel | Fedora 45 on NVMe with Linux 7.4 final and Niri. GNOME tested on the November kernel |
+| Graphics | GPU acceleration and Vulkan validated | Adreno X2-45 at 310–915 MHz on demand. Six EGL levels checked at boot |
 | Audio | Speakers and microphones working through PipeWire | Four speakers and two microphones validated through PipeWire |
 | Cameras | RGB camera, IR capture, and IR illuminator validated | RGB 1080p/~30 fps and IR 640×480/~60 fps; partial Windows color tuning and IR pulse validated |
 | NPU | Real QNN/HTP inference with CPU fallback disabled; controlled CDSP startup validated | 100 HTP V81 inferences per process across three boots, without CPU fallback; session reopening still blocks normal use |
 | USB and video output | USB-C, USB3, charging, and DisplayPort validated | USB3 in both orientations: right port 5 Gbit/s, both left ports 10 Gbit/s |
 | Everyday hardware | Wi-Fi, Bluetooth, input devices, battery, charge limit, and power-dependent CPU limits | Wi-Fi, Bluetooth, input devices, touchscreen, battery, CPU frequency control, EC, and hardware clock |
-| Suspend | `s2idle` validated; `deep` unsafe | Disabled and untested |
+| Suspend | `s2idle` validated; `deep` unsafe | Disabled. Power-off and battery observations are tracked separately in the [R5 report][yoga-r5] |
 | Installation media | Fedora 44 / Linux 7.2 ISO published; artifact checks passed, physical installation cycle pending | [Experimental live ISO][yoga-live]; the installed system was validated on one device |
 
 Both ports still need work. The ASUS unit is currently non-booting; the Yoga
@@ -64,16 +65,17 @@ NPU remains disabled in normal boot, and USB4 is not enabled on either model.
 
 ## Lenovo Yoga Slim 7 14Q8Y11 — current port
 
-Fedora 45 boots automatically from the internal SSD with a 1920×1200 60 Hz
-display, brightness control, GNOME, Wi-Fi, Bluetooth, battery reporting,
-keyboard, touchpad, touchscreen, hotkeys, and hardware clock. The installed
-system reached GDM in **5.1 s from Linux startup** on a warm reboot. GRUB
-waits 1 s. The [1.87 GiB live ISO][yoga-live] reached login via emulated USB
-in QEMU ARM64. Physical USB boot on the Yoga is pending.
+The installed system boots from NVMe into Fedora 45 with
+`7.4.0-yoga-omarchy-r5`, based on the final Linux 7.4 release. A clean
+rebuild matched the installed kernel image and all 1,879 modules.
+The panel runs at 1920×1200. The December checks included a Niri session,
+Wi-Fi, battery reporting and the hardware clock. The figures for audio,
+camera capture and USB transfer speeds below come from the November tests.
 
-- **GPU:** Adreno X2-45 acceleration with Mesa 26.2.3, OpenGL 4.6 and
-  GLES 3.2. Frequency is capped at 310 MHz pending calibration; Vulkan is
-  untested.
+- **GPU** — The R5 driver maps speed bin 193. The boot service checks six
+  levels from 310 to 915 MHz with EGL rendering and DRM counters. The first
+  normal boot measured 911.66 MHz at the highest level and returned to
+  310 MHz at idle. Vulkan and sustained load remain untested.
 - **Audio:** four speakers and two microphones validated through PipeWire.
   External headphones and proprietary acoustic calibration remain untested.
 - **Cameras:** RGB OV08X40 at 1080p/~30 fps and IR VD55G0 at 640×480/~60 fps
@@ -88,13 +90,21 @@ in QEMU ARM64. Physical USB boot on the Yoga is pending.
   Reopening a session still fails, including without QNN. **The NPU remains
   disabled during normal boot.**
 
-Suspend is disabled and untested. The running kernel also lacks `nf_tables`
-firewall support. The [experimental live ISO][yoga-live] runs from RAM. Read the [live guide][yoga-live-guide] before booting it.
+The installed kernel now provides `nf_tables` and `firewalld` was active.
+Suspend remains disabled. A faint light was observed after unplugged
+power-off. The short battery sample includes the following boot, so the
+off-state power draw remains unknown.
 
-The latest Yoga sources and documentation are on `main`. Start with the [Lenovo port README][yoga-guide],
-the [current hardware state][yoga-state], and the
-[NPU evidence and reproducer][yoga-npu].
+**Live image.** The [1.87 GiB experimental ISO][yoga-live] is still the
+November 18 build. It reached login via emulated USB in QEMU ARM64.
+Physical USB boot on the Yoga remains unverified. See the [live guide][yoga-live-guide].
 
+Start with the [Lenovo port README][yoga-guide], [hardware status][yoga-state],
+[R5 results][yoga-r5], [kernel and GPU sources][yoga-build] and
+[NPU reproducer][yoga-npu].
+
+[yoga-r5]: ports/lenovo-yoga-slim7-14q8y11/docs/R5.md
+[yoga-build]: ports/lenovo-yoga-slim7-14q8y11/install/kernel-r5/README.md
 [yoga-live]: https://github.com/pir0c0pter0/fedora-vivobook-x1407q/releases/tag/yoga14q8y11-live-2026.11.18
 [yoga-live-guide]: ports/lenovo-yoga-slim7-14q8y11/iso/LIVE.md
 [yoga-guide]: https://github.com/pir0c0pter0/fedora-vivobook-x1407q/blob/main/ports/lenovo-yoga-slim7-14q8y11/README.md

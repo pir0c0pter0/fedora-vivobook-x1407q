@@ -1,5 +1,9 @@
 # Adreno X2-45 no Yoga 14Q8Y11
 
+> **Atualização de 29/12/2026.** No [R5 com Linux 7.4 final](../../docs/R5.md), o serviço inicial continua em 310 MHz. A etapa [yoga-gpu-scale](../kernel-r5/README.md) verifica seis níveis e permite chegar a 915 MHz sob demanda. O texto abaixo registra a instalação de novembro.
+
+## Base Mesa de novembro
+
 Validada em 17/11/2026 no `try` e no boot normal `current`. GNOME e
 aplicativos do usuario usam Mesa 26.2.3 em `/opt/mesa-x2-45`: renderer
 `Adreno (TM) X2-45`, OpenGL 4.6/GLES 3.2, direct rendering e accelerated=yes.
